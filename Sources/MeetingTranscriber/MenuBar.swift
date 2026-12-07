@@ -86,6 +86,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
             } else if !workspace.hasDraft {
                 if workspace.configured {
                     addItem("Start Recording", #selector(startRecording))
+                    addItem("Import Audio…", #selector(importAudio))
                 } else {
                     addItem("Set Up Transcription…", #selector(showSetup))
                 }
@@ -176,6 +177,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
 
     @objc private func stopRecording() { Task { await workspace.stop() } }
     @objc private func transcribe() { Task { await workspace.transcribe() } }
+    @objc private func importAudio() { Task { await workspace.importAudio() } }
 
     @objc private func showSetup() {
         guard !workspace.busy, workspace.recordingSince == nil else { return }

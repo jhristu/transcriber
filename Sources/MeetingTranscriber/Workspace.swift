@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import Foundation
+import UniformTypeIdentifiers
 
 struct Preferences: Codable {
     var speechEndpoint = ""
@@ -154,6 +155,31 @@ final class Workspace: ObservableObject {
             }
             await transcribe()
         } catch { problem = error.localizedDescription }
+    }
+
+    func importAudio() async {
+        guard canStart else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.message = "Choose audio to upload to Azure Speech for transcription."
+        panel.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let input = panel.url else { return }
+        activity = "Preparing audio…"
+        problem = nil
+        let output = store.wav(.meeting)
+        let meeting = Draft(id: UUID(), started: Date(), tracks: [.meeting])
+        do {
+            try store.write(meeting)
+            try await Task.detached { try AudioFile.makeUpload(from: input, to: output) }.value
+            draft = meeting
+            activity = nil
+            await transcribe()
+        } catch {
+            activity = nil
+            do { try store.discard() } catch { loadFailed = true }
+            problem = error.localizedDescription
+        }
     }
 
     func transcribe() async {

@@ -12,7 +12,7 @@ SwiftUI, Core Audio and AVFoundation; Azure Speech Fast Transcription with `MAI-
 
 ## Operating Context
 
-Zoom runs on a separate work Mac. A USB audio interface presents the work Mac's analog audio to the personal Mac; the personal Mac's microphone captures the user separately.
+Zoom runs on a separate work Mac. A USB audio interface presents the work Mac's analog audio to the personal Mac; the personal Mac's microphone captures the user separately. An audio file can also be imported to try the workflow without the interface.
 
 ## Capabilities and Constraints
 

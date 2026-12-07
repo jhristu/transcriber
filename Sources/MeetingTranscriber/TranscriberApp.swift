@@ -14,7 +14,7 @@ struct SetupView: View {
                 TextField("Resource URL", text: $settings.speechEndpoint,
                           prompt: Text("https://your-resource.cognitiveservices.azure.com"))
                 SecureField("Resource key", text: $speechKey, prompt: Text("Leave blank to keep saved key"))
-                Text("Uses MAI-Transcribe 2.5 for the final transcript after recording.")
+                Text("Uses MAI-Transcribe 2.5 for the final transcript after recording or import.")
                     .foregroundStyle(.secondary)
             }
             Section("Audio inputs") {
@@ -113,7 +113,7 @@ struct ReviewView: View {
                 }
             } else {
                 ContentUnavailableView("No meeting to review", systemImage: "text.bubble",
-                                        description: Text("Record audio from the menu bar."))
+                                       description: Text("Record or import audio from the menu bar."))
             }
         }
         .frame(minWidth: 480, minHeight: 420)
