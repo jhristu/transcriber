@@ -140,10 +140,13 @@ struct MeetingChecks {
         configuration.protocolClasses = [MockAzure.self]
         let session = URLSession(configuration: configuration)
         let client = AzureClient(session: session)
+        var list = SpeechPhraseList(enabled: true, text: "  Zoë Chen\r\n\nData Platform\t\nZoë Chen")
+        precondition(list.hints == ["Zoë Chen", "Data Platform"])
         for enabled in [true, false] {
+            list.enabled = enabled
             let phrases = try await client.transcribe(
                 wav, endpoint: "https://example.cognitiveservices.azure.com", key: "test-key",
-                diarize: enabled
+                diarize: enabled, phraseHints: list.hints
             )
             precondition(phrases == [
                 Phrase(text: "Hello", offsetMilliseconds: 300, durationMilliseconds: 450, speaker: 2)
@@ -188,7 +191,12 @@ private final class MockAzure: MockRequest {
         precondition(parts.count == 3)
         let definitionJSON = parts[1].components(separatedBy: "\r\n")[0]
         let definition = try! JSONSerialization.jsonObject(with: Data(definitionJSON.utf8)) as! [String: Any]
-        precondition((definition["diarization"] as? [String: Bool])?["enabled"] != nil)
+        let diarize = (definition["diarization"] as? [String: Bool])?["enabled"]
+        if diarize == true {
+            precondition((definition["phraseList"] as? [String: [String]])?["phrases"] == ["Zoë Chen", "Data Platform"])
+        } else {
+            precondition(diarize == false && definition["phraseList"] == nil)
+        }
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

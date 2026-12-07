@@ -9,6 +9,12 @@ struct Preferences: Codable {
     var vault: URL?
     var meetingInput = ""
     var microphoneInput = ""
+    private var savedPhraseList: SpeechPhraseList?
+    var phraseList: SpeechPhraseList {
+        get { savedPhraseList ?? SpeechPhraseList() }
+        set { savedPhraseList = newValue }
+    }
+
     static var stored: Self {
         guard let data = UserDefaults.standard.data(forKey: "settings") else { return Self() }
         return (try? JSONDecoder().decode(Self.self, from: data)) ?? Self()
@@ -200,6 +206,7 @@ final class Workspace: ObservableObject {
                 throw MeetingError.message("Add your Azure Speech key in Setup.")
             }
             let endpoint = preferences.speechEndpoint
+            let phrases = preferences.phraseList.hints
             for track in meeting.tracks where meeting.results[track] == nil {
                 let wav = store.wav(track)
                 if !FileManager.default.fileExists(atPath: wav.path) {
@@ -208,7 +215,7 @@ final class Workspace: ObservableObject {
                 }
                 activity = "Transcribing \(track.title.lowercased())…"
                 meeting.results[track] = try await azure.transcribe(
-                    wav, endpoint: endpoint, key: key, diarize: track == .meeting
+                    wav, endpoint: endpoint, key: key, diarize: track == .meeting, phraseHints: phrases
                 )
                 try store.write(meeting)
                 draft = meeting

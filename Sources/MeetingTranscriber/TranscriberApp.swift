@@ -16,6 +16,21 @@ struct SetupView: View {
                 SecureField("Resource key", text: $speechKey, prompt: Text("Leave blank to keep saved key"))
                 Text("Uses MAI-Transcribe 2.5 for the final transcript after recording or import.")
                     .foregroundStyle(.secondary)
+                Toggle("Use phrase list", isOn: $settings.phraseList.enabled)
+                if settings.phraseList.enabled {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Words and phrases")
+                        Text("Enter one per line. Azure uses names, acronyms, and other terms as recognition hints.")
+                            .foregroundStyle(.secondary)
+                        TextEditor(text: $settings.phraseList.text)
+                            .font(.body)
+                            .disableAutocorrection(true)
+                            .frame(height: 76)
+                            .border(.separator)
+                            .accessibilityLabel("Words and phrases")
+                            .accessibilityHint("Enter one word or phrase per line.")
+                    }
+                }
             }
             Section("Audio inputs") {
                 inputPicker("Meeting Feed", selection: $settings.meetingInput, defaultLabel: "None")

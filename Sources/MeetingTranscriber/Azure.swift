@@ -1,6 +1,21 @@
 import Foundation
 import Security
 
+struct SpeechPhraseList: Codable {
+    var enabled = false
+    var text = ""
+
+    var hints: [String] {
+        guard enabled else { return [] }
+        var seen = Set<String>()
+        return text.split(whereSeparator: \.isNewline).compactMap { line in
+            let phrase = line.trimmingCharacters(in: .whitespaces)
+            guard !phrase.isEmpty, seen.insert(phrase).inserted else { return nil }
+            return phrase
+        }
+    }
+}
+
 enum Credentials {
     static let speech = "azure-speech"
 
@@ -63,7 +78,8 @@ struct AzureClient {
         let phrases: [Phrase]
     }
 
-    func transcribe(_ file: URL, endpoint: String, key: String, diarize: Bool) async throws -> [Phrase] {
+    func transcribe(_ file: URL, endpoint: String, key: String, diarize: Bool,
+                    phraseHints: [String] = []) async throws -> [Phrase] {
         var url = try Self.azureURL(endpoint, domain: "cognitiveservices.azure.com")
         url.path = "/speechtotext/transcriptions:transcribe"
         url.queryItems = [URLQueryItem(name: "api-version", value: "2025-10-15")]
@@ -81,11 +97,14 @@ struct AzureClient {
         do {
             let writer = try FileHandle(forWritingTo: payload)
             defer { try? writer.close() }
-            let definition: [String: Any] = [
+            var definition: [String: Any] = [
                 "enhancedMode": ["enabled": true, "model": "MAI-Transcribe-2.5",
                                  "modelOptions": ["timestamps": "segment"]],
                 "diarization": ["enabled": diarize]
             ]
+            if !phraseHints.isEmpty {
+                definition["phraseList"] = ["phrases": phraseHints]
+            }
             try writer.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"definition\"\r\n\r\n".utf8))
             try writer.write(contentsOf: JSONSerialization.data(withJSONObject: definition))
             try writer.write(contentsOf: Data("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"meeting.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
