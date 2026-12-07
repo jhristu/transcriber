@@ -1,5 +1,7 @@
 import AVFoundation
 import Foundation
+import Network
+import Security
 
 @main
 struct MeetingChecks {
@@ -18,10 +20,15 @@ struct MeetingChecks {
         try await checkLiveAudio()
         try checkVoiceMatching()
         try checkVoiceAutoFill()
+        try validateChatGPTSignIn()
+        try await receiveChatGPTCallback()
+        try verifyChatGPTIdentity()
+        try await mockChatGPT()
         try selectRecordingInputs()
         _ = AudioInput.available()
         print("Passed: track alignment, draft recovery and export, stereo conversion, Azure request and response, audio input discovery")
         print("Passed: live caption SDK configuration, incremental text, and continuous PCM conversion")
+        print("Passed: ChatGPT PKCE, loopback callback, signed identity, token refresh, model catalog and streamed notes")
         print("Passed: voice clip extraction, speaker matching, and automatic labels")
         if ProcessInfo.processInfo.environment["TRANSCRIBER_TEST_LOCAL_MODEL"] == "1" {
             try await testFluidAudioModel()
@@ -327,6 +334,129 @@ struct MeetingChecks {
         return wav
     }
 
+    static func validateChatGPTSignIn() throws {
+        let suite = "meeting-transcriber-checks-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fresh = ChatGPTClient.hostID(in: defaults)
+        precondition(fresh.hasPrefix("urn:uuid:") && UUID(uuidString: String(fresh.dropFirst(9))) != nil)
+        precondition(ChatGPTClient.hostID(in: defaults) == fresh)
+        let legacy = "3a54c81e-1b3f-4f69-be17-efac80f0003e"
+        defaults.set(legacy, forKey: "chatgpt-host-id")
+        let migrated = ChatGPTClient.hostID(in: defaults)
+        precondition(migrated == "urn:uuid:\(legacy)")
+        precondition(defaults.string(forKey: "chatgpt-host-id") == migrated)
+
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        let redirect = URL(string: "http://127.0.0.1:1455/auth/callback")!
+        let url = ChatGPTClient.authorizationURL(hostID: migrated, existing: nil, redirect: redirect,
+                                                 state: "state", nonce: "nonce", verifier: verifier)
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        let query = Dictionary(uniqueKeysWithValues: components.queryItems!.map { ($0.name, $0.value!) })
+        precondition(components.host == "auth.openai.com")
+        precondition(query["client_id"] == "dynamic_agent_client")
+        precondition(query["ext_agent_host_id"] == migrated)
+        precondition(query["redirect_uri"] == redirect.absoluteString)
+        precondition(query["code_challenge"] == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        precondition(query["scope"]?.contains("chatgpt.tokens.use.direct") == true)
+        let callback = try ChatGPTCallback.parse(target: "/auth/callback?state=test&code=reply&client_id=oaiapp_test",
+                                                 state: "test")
+        precondition(callback["code"] == "reply")
+        for invalid in ["/auth/callback?state=wrong&code=reply", "/auth/callback?state=test&code=one&code=two",
+                        "http://example.org/auth/callback?state=test&code=reply"] {
+            precondition((try? ChatGPTCallback.parse(target: invalid, state: "test")) == nil)
+        }
+    }
+
+    static func receiveChatGPTCallback() async throws {
+        let (listener, events) = try ChatGPTCallback.listen(state: "local-test")
+        defer { listener.cancel() }
+        var iterator = events.makeAsyncIterator()
+        guard case .ready(let redirect)? = try await iterator.next() else {
+            preconditionFailure("Loopback listener did not start")
+        }
+        let target = URL(string: "\(redirect.absoluteString)?state=local-test&code=dummy")!
+        let (_, response) = try await URLSession.shared.data(for: URLRequest(url: target, timeoutInterval: 5))
+        precondition((response as? HTTPURLResponse)?.statusCode == 200)
+        guard case .reply(let query)? = try await iterator.next() else {
+            preconditionFailure("Loopback listener did not deliver callback")
+        }
+        precondition(query["code"] == "dummy")
+    }
+
+    static func verifyChatGPTIdentity() throws {
+        let privateKey = SecKeyCreateRandomKey(
+            [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2_048] as CFDictionary, nil
+        )!
+        let der = SecKeyCopyExternalRepresentation(SecKeyCopyPublicKey(privateKey)!, nil)! as Data
+        let bytes = [UInt8](der)
+        var offset = 0
+        func readHeader(_ tag: UInt8) -> Int {
+            precondition(bytes[offset] == tag)
+            let first = bytes[offset + 1]
+            offset += 2
+            if first < 0x80 { return Int(first) }
+            let count = Int(first & 0x7f)
+            let length = bytes[offset..<(offset + count)].reduce(0) { ($0 << 8) | Int($1) }
+            offset += count
+            return length
+        }
+        _ = readHeader(0x30)
+        func readInteger() -> Data {
+            let length = readHeader(0x02)
+            let value = Data(bytes[offset..<(offset + length)].drop(while: { $0 == 0 }))
+            offset += length
+            return value
+        }
+        let jwks = try JSONSerialization.data(withJSONObject: ["keys": [
+            ["kid": "test-key", "kty": "RSA", "alg": "RS256",
+             "n": readInteger().base64URL, "e": readInteger().base64URL]
+        ]])
+        let now = Date()
+        let time = Int(now.timeIntervalSince1970)
+        let claims: [String: Any] = ["iss": ChatGPTIdentity.issuer, "aud": "oaiapp_test", "sub": "verified",
+                                     "iat": time, "exp": time + 60, "nonce": "nonce"]
+        let payload = try JSONSerialization.data(withJSONObject: claims)
+        let header = Data(#"{"alg":"RS256","kid":"test-key"}"#.utf8)
+        let message = "\(header.base64URL).\(payload.base64URL)"
+        let signature = SecKeyCreateSignature(privateKey, .rsaSignatureMessagePKCS1v15SHA256,
+                                              Data(message.utf8) as CFData, nil)! as Data
+        let token = "\(message).\(signature.base64URL)"
+        let identity = try ChatGPTIdentity.verify(token, jwks: jwks, clientID: "oaiapp_test", nonce: "nonce", now: now)
+        precondition(identity.sub == "verified")
+        precondition((try? ChatGPTIdentity.verify(token, jwks: jwks, clientID: "oaiapp_other", nonce: "nonce", now: now)) == nil)
+        precondition((try? ChatGPTIdentity.verify(token, jwks: jwks, clientID: "oaiapp_test", nonce: "other", now: now)) == nil)
+        let altered = "\(header.base64URL).\(Data("altered".utf8).base64URL).\(signature.base64URL)"
+        precondition((try? ChatGPTIdentity.verify(altered, jwks: jwks, clientID: "oaiapp_test", nonce: "nonce", now: now)) == nil)
+    }
+
+    static func mockChatGPT() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockChatGPT.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        let client = ChatGPTClient(session: session)
+        let old = ChatGPTTokens(access: "old", refresh: "refresh-test", identity: "id-test",
+                                scopes: ["resource.invoke", "chatgpt.tokens.use.direct"], expires: .distantPast)
+        let account = ChatGPTAccount(clientID: "oaiapp_test", subject: "subject", email: nil, name: nil,
+                                     tokens: old, model: nil)
+        let tokens = try await client.refresh(account)
+        precondition(tokens.refresh == "rotated" && tokens.canUsePlan && tokens.identity == "id-test")
+        let models = try await client.models(token: tokens.access)
+        precondition(models.map(\.slug) == ["model-test"])
+        let notes = try await client.notes(transcript: "Test transcript", token: tokens.access, model: models[0].slug)
+        precondition(notes.summary == "Worked")
+        precondition(notes.actionItems == ["Follow up"])
+        var incomplete = ChatGPTNoteStream()
+        try incomplete.accept(#"data: {"type":"response.output_text.delta","delta":"{}"}"#)
+        precondition((try? incomplete.notes()) == nil)
+        var limited = ChatGPTNoteStream()
+        try limited.accept(#"data: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}"#)
+        do {
+            try limited.accept("")
+            preconditionFailure("A usage-limit event must stop generation")
+        } catch ChatGPTError.limit {}
+    }
 }
 
 private class MockRequest: URLProtocol {
@@ -373,6 +503,59 @@ private final class MockAzure: MockRequest {
         client?.urlProtocol(self, didLoad: Data("""
         {"phrases":[{"text":"Hello","offsetMilliseconds":300,"durationMilliseconds":450,"speaker":2}]}
         """.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class MockChatGPT: MockRequest {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let url = request.url!
+        let content: String
+        switch url.path {
+        case "/api/accounts/oauth/token":
+            precondition(url.host == "auth.openai.com")
+            precondition(request.httpMethod == "POST")
+            let body = String(decoding: readBody(), as: UTF8.self)
+            precondition(body.contains("grant_type=refresh_token") && body.contains("client_id=oaiapp_test"))
+            precondition(body.contains("refresh_token=refresh-test"))
+            content = """
+            {"access_token":"access-test","refresh_token":"rotated","token_type":"Bearer","expires_in":3600}
+            """
+        case "/v1/models":
+            precondition(url.host == "api.openai.com")
+            precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer access-test")
+            content = """
+            {"models":[{"slug":"model-test","display_name":"Test","visibility":"list"},
+            {"slug":"hidden","display_name":"Hidden","visibility":"hidden"}]}
+            """
+        case "/v1/responses":
+            precondition(url.host == "api.openai.com")
+            precondition(request.httpMethod == "POST")
+            precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer access-test")
+            let body = try! JSONSerialization.jsonObject(with: readBody()) as! [String: Any]
+            precondition(body["stream"] as? Bool == true && body["store"] as? Bool == false)
+            precondition(body["model"] as? String == "model-test")
+            precondition((body["input"] as? [[String: String]])?.first?["content"] == "Test transcript")
+            content = #"""
+            data: {"type":"response.output_text.delta","delta":"{\"summary\":\"Worked\","}
+
+            data: {"type":"response.output_text.delta","delta":"\"actionItems\":[\"Follow up\"]}"}
+
+            data: {"type":"response.completed"}
+
+            """# + "\n"
+        default: preconditionFailure("Unexpected ChatGPT URL")
+        }
+        let type = url.path == "/v1/responses" ? "text/event-stream" : "application/json"
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": type])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(content.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 

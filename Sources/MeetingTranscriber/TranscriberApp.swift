@@ -63,6 +63,7 @@ struct SetupView: View {
                     Button("Choose Folder…", action: chooseVault)
                 }
             }
+            chatGPTSetup
         }
         .formStyle(.grouped)
         .disabled(workspace.busy || workspace.recordingSince != nil)
@@ -75,7 +76,11 @@ struct SetupView: View {
                         Text(activity).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction)
+                    if workspace.chatSigningIn {
+                        Button("Cancel Sign-in", action: workspace.cancelChatSignIn).keyboardShortcut(.cancelAction)
+                    } else {
+                        Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction)
+                    }
                     Button("Save Setup", action: save).keyboardShortcut(.defaultAction)
                         .disabled(workspace.busy || workspace.recordingSince != nil)
                 }
@@ -87,7 +92,13 @@ struct SetupView: View {
         .onAppear {
             settings = workspace.preferences
             workspace.refreshDevices()
+            workspace.loadChatAccounts()
             workspace.loadVoiceprints()
+        }
+        .alert("You’re using your ChatGPT plan", isPresented: $workspace.showChatWelcome) {
+            Button("Got It", role: .cancel) {}
+        } message: {
+            Text("When you choose Generate with ChatGPT, eligible requests use your plan. You can manage this app’s usage in ChatGPT settings.")
         }
         .confirmationDialog("Forget saved voice?", isPresented: Binding(
             get: { voiceToForget != nil },
@@ -122,6 +133,57 @@ struct SetupView: View {
                 } label: {
                     Text(verbatim: name)
                 }
+            }
+        }
+    }
+
+    private var chatGPTSetup: some View {
+        Section("Optional: ChatGPT notes") {
+            Text("Use your ChatGPT plan to summarize the labeled transcript and draft action items. Audio is transcribed separately by Azure Speech.")
+                .foregroundStyle(.secondary)
+            if let active = workspace.chatAccounts.active {
+                LabeledContent("ChatGPT account") { Text(verbatim: active.label).textSelection(.enabled) }
+                if active.canUsePlan {
+                    Picker("Model", selection: Binding(
+                        get: { workspace.chatAccounts.active?.model ?? "" },
+                        set: workspace.chooseChatModel
+                    )) {
+                        Text("Automatic").tag("")
+                        if let selected = active.model, !workspace.chatModels.contains(where: { $0.slug == selected }) {
+                            Text(verbatim: selected).tag(selected)
+                        }
+                        ForEach(workspace.chatModels) { model in Text(verbatim: model.displayName).tag(model.slug) }
+                    }
+                    Button(workspace.chatModels.isEmpty ? "Load Models" : "Refresh Models") {
+                        Task { await workspace.refreshChatModels() }
+                    }
+                    Button("Sign In Again") { workspace.signInToChatGPT(active) }
+                } else {
+                    Button(active.tokens == nil ? "Sign In Again" : "Enable Plan Usage") {
+                        workspace.signInToChatGPT(active)
+                    }
+                }
+                if active.tokens != nil {
+                    Button("Sign Out") { Task { await workspace.signOutOfChatGPT() } }
+                }
+            } else if workspace.chatAccounts.accounts.isEmpty {
+                Button("Continue with ChatGPT") { workspace.signInToChatGPT() }
+            }
+            if !workspace.chatAccounts.accounts.isEmpty {
+                Menu("ChatGPT Accounts") {
+                    ForEach(workspace.chatAccounts.accounts.filter { $0.id != workspace.chatAccounts.activeID }) { account in
+                        let duplicates = workspace.chatAccounts.accounts.filter { $0.label == account.label }.count > 1
+                        let label = duplicates ? "\(account.label) · \(account.id.suffix(6))" : account.label
+                        Button {
+                            workspace.chooseChatAccount(account)
+                        } label: { Text(verbatim: label) }
+                    }
+                    Button("Add ChatGPT Account…") { workspace.signInToChatGPT() }
+                }
+            }
+            Link("Manage ChatGPT Usage", destination: ChatGPTClient.usageURL)
+            if let problem = workspace.chatProblem {
+                Text(verbatim: problem).foregroundStyle(.secondary)
             }
         }
     }
@@ -439,7 +501,22 @@ struct ReviewView: View {
 
     private var notebook: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("Meeting notes").font(.title2.weight(.semibold))
+            HStack {
+                Text("Meeting notes").font(.title2.weight(.semibold))
+                Spacer()
+                if workspace.chatAccounts.active?.canUsePlan == true {
+                    Button("Generate with ChatGPT") { Task { await workspace.createNotes() } }
+                        .disabled(workspace.draft?.segments.isEmpty ?? true)
+                        .help("Send the labeled transcript for a draft summary and action items")
+                }
+            }
+            if workspace.chatAccounts.active?.canUsePlan == true {
+                HStack(spacing: 10) {
+                    Text("Using ChatGPT plan when selected").foregroundStyle(.secondary)
+                    Link("Manage Usage", destination: ChatGPTClient.usageURL)
+                }
+                .font(.callout)
+            }
             editor("Summary", text: field(\.summary))
             editor("Action items (one per line)", text: field(\.actions))
         }

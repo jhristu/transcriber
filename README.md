@@ -18,6 +18,7 @@ Open the **waveform** menu in the menu bar and choose **Set Up Transcription…*
 1. Create a [Speech-capable Microsoft Foundry resource](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe#prerequisites) in a region that supports **MAI-Transcribe-2.5**. Enter the resource URL (`https://<resource>.cognitiveservices.azure.com`) and key in the app. Keys are stored in the macOS Keychain.
 2. Choose the folder in your Obsidian vault where meeting notes should go.
 3. For microphone-only recording, leave **Meeting Feed** set to **None** and use **System Default** or choose a specific **Microphone**. Play the call through speakers so the mic can hear everyone. To capture a separate Zoom feed, choose the USB audio interface under **Meeting Feed**. Grant microphone permission when macOS asks. You can also use **Import Audio…** to try transcription with a WAV or MP3.
+4. For automatic summaries and action items, choose **Continue with ChatGPT** in Setup and grant plan usage in the browser. Review offers **Generate with ChatGPT**, which sends the labeled transcript text using your eligible ChatGPT plan, including Plus. No OpenAI API key is needed. You can change models, sign out, or manage plan usage from Setup. You can also write your own notes in Review.
 
 To help Azure recognize names, acronyms, or jargon, turn on **Use phrase list** under **Setup → Azure Speech**. Enter one word or phrase per line and click **Save Setup**. The app sends the saved list as recognition hints with future audio uploads, including tracks retried from a draft. Turning the option off keeps the list for later use.
 
@@ -52,6 +53,6 @@ Existing personas can be enrolled the next time you label them. Profiles from th
 bash check.sh
 ```
 
-The checks cover track alignment, draft recovery, Markdown export, stereo-to-mono conversion, and the Azure client with a mocked HTTP response. Live verification needs an Azure resource.
+The checks cover track alignment, draft recovery, Markdown export, stereo-to-mono conversion, and the Azure client with a mocked HTTP response. They also exercise the ChatGPT loopback callback, signed identity validation, token refresh, and streamed notes. Live verification needs an Azure resource and, for ChatGPT notes, a signed-in ChatGPT account.
 
 Run `TRANSCRIBER_TEST_LOCAL_MODEL=1 bash check.sh` to exercise local enrollment and matching with macOS synthetic voices. This downloads the model if needed and does not send audio anywhere.

@@ -102,12 +102,20 @@ final class Workspace: ObservableObject {
     let notices = PassthroughSubject<String, Never>()
     let reviewReady = PassthroughSubject<UUID, Never>()
     @Published private(set) var problem: String?
+    @Published private(set) var chatAccounts = ChatGPTAccounts()
+    @Published private(set) var chatModels: [ChatGPTModel] = []
+    @Published private(set) var chatProblem: String?
+    @Published private(set) var chatSigningIn = false
+    @Published var showChatWelcome = false
     let liveCaptions = LiveCaptions()
 
     private let store = DraftStore(root: URL.applicationSupportDirectory
         .appending(path: "Meeting Transcriber").appending(path: "Draft"))
     private let azure = AzureClient()
     private let recognition = SpeakerRecognition()
+    private let chat = ChatGPTClient()
+    private var chatSignInTask: Task<Void, Never>?
+    private var chatAccountsLoaded = false
     private var recorders: [Track: AudioRecorder] = [:]
     private var captionTasks: [Task<Void, Never>] = []
     private var monitor: Task<Void, Never>?
@@ -132,6 +140,7 @@ final class Workspace: ObservableObject {
             savedNote = URL(fileURLWithPath: path, isDirectory: false)
         }
         refreshDevices()
+        loadChatAccounts()
         if preferences.matchSpeakers { loadVoiceprints() }
         do {
             draft = try store.load()
@@ -144,6 +153,124 @@ final class Workspace: ObservableObject {
             loadFailed = draft == nil
             problem = "Couldn’t recover the local draft: \(error.localizedDescription)"
         }
+    }
+
+    func loadChatAccounts() {
+        guard !chatAccountsLoaded else { return }
+        do {
+            chatAccounts = try ChatGPTAccounts.load()
+            chatAccountsLoaded = true
+            chatProblem = nil
+        } catch { chatProblem = error.localizedDescription }
+    }
+
+    private func persistChatAccounts(_ update: (inout ChatGPTAccounts) -> Void) throws {
+        var next = chatAccounts
+        update(&next)
+        try next.save()
+        chatAccounts = next
+    }
+
+    func signInToChatGPT(_ existing: ChatGPTAccount? = nil) {
+        guard !busy, recordingSince == nil else { return }
+        loadChatAccounts()
+        guard chatAccountsLoaded else { return }
+        let hostID = ChatGPTClient.hostID()
+        chatProblem = nil
+        chatSigningIn = true
+        activity = "Waiting for ChatGPT sign-in…"
+        chatSignInTask = Task {
+            defer {
+                chatSigningIn = false
+                chatSignInTask = nil
+                activity = nil
+            }
+            do {
+                let account = try await chat.signIn(hostID: hostID, existing: existing)
+                try Task.checkCancellation()
+                try persistChatAccounts {
+                    $0.update(account)
+                    $0.activeID = account.id
+                }
+                chatModels = []
+                if account.canUsePlan && !UserDefaults.standard.bool(forKey: "chatgpt-plan-welcome") {
+                    showChatWelcome = true
+                    UserDefaults.standard.set(true, forKey: "chatgpt-plan-welcome")
+                }
+                if !account.canUsePlan {
+                    chatProblem = "Signed in. Select Enable Plan Usage to grant permission to generate notes."
+                }
+            } catch {
+                if !Task.isCancelled { chatProblem = error.localizedDescription }
+            }
+        }
+    }
+
+    func cancelChatSignIn() { chatSignInTask?.cancel() }
+
+    func chooseChatAccount(_ account: ChatGPTAccount) {
+        guard !busy, recordingSince == nil else { return }
+        guard account.tokens != nil else { signInToChatGPT(account); return }
+        do {
+            try persistChatAccounts { $0.activeID = account.id }
+            chatModels = []
+            chatProblem = nil
+        } catch { chatProblem = error.localizedDescription }
+    }
+
+    func signOutOfChatGPT() async {
+        guard !busy, recordingSince == nil, var account = chatAccounts.active else { return }
+        activity = "Signing out of ChatGPT…"
+        chatProblem = nil
+        defer { activity = nil }
+        let confirmed = await chat.revoke(account)
+        account.tokens = nil
+        do {
+            try persistChatAccounts {
+                $0.update(account)
+                $0.activeID = nil
+            }
+            chatModels = []
+            if !confirmed {
+                chatProblem = "Signed out on this Mac. Open ChatGPT settings to confirm the connection was revoked."
+            }
+        } catch { chatProblem = error.localizedDescription }
+    }
+
+    private func chatAccess() async throws -> (ChatGPTAccount, String) {
+        guard var account = chatAccounts.active, let old = account.tokens else { throw ChatGPTError.signInAgain }
+        guard old.canUsePlan else { throw ChatGPTError.permission }
+        if old.expires.timeIntervalSinceNow > 60 { return (account, old.access) }
+        do {
+            let tokens = try await chat.refresh(account)
+            account.tokens = tokens
+            try persistChatAccounts { $0.update(account) }
+            guard tokens.canUsePlan else { throw ChatGPTError.permission }
+            return (account, tokens.access)
+        } catch ChatGPTError.signInAgain {
+            account.tokens = nil
+            try persistChatAccounts { $0.update(account) }
+            throw ChatGPTError.signInAgain
+        }
+    }
+
+    func refreshChatModels() async {
+        guard !busy, recordingSince == nil else { return }
+        activity = "Loading ChatGPT models…"
+        chatProblem = nil
+        defer { activity = nil }
+        do {
+            let (_, token) = try await chatAccess()
+            chatModels = try await chat.models(token: token)
+            if chatModels.isEmpty { chatProblem = "This ChatGPT account has no models available for plan usage." }
+        } catch { chatProblem = error.localizedDescription }
+    }
+
+    func chooseChatModel(_ slug: String) {
+        guard !busy, recordingSince == nil, var account = chatAccounts.active else { return }
+        account.model = slug.isEmpty ? nil : slug
+        do { try persistChatAccounts { $0.update(account) } }
+        catch { chatProblem = error.localizedDescription }
     }
 
     func refreshDevices() {
@@ -466,6 +593,30 @@ final class Workspace: ObservableObject {
     private func update(_ meeting: Draft) {
         draft = meeting
         do { try store.write(meeting) } catch { problem = error.localizedDescription }
+    }
+
+    func createNotes() async {
+        guard !busy, recordingSince == nil, var meeting = draft, meeting.ready,
+              meeting.savedNote == nil, !meeting.segments.isEmpty else { return }
+        activity = "Generating notes…"
+        problem = nil
+        defer { activity = nil }
+        do {
+            let transcript = meeting.transcript(markdown: false)
+            let (account, token) = try await chatAccess()
+            let models = try await chat.models(token: token)
+            chatModels = models
+            if let selected = account.model, !models.contains(where: { $0.slug == selected }) {
+                throw MeetingError.message("Your selected ChatGPT model is unavailable. Choose another model in Setup.")
+            }
+            guard let model = account.model ?? models.first?.slug else {
+                throw MeetingError.message("This ChatGPT account has no models available for plan usage.")
+            }
+            let result = try await chat.notes(transcript: transcript, token: token, model: model)
+            meeting.summary = result.summary
+            meeting.actions = result.actionItems.joined(separator: "\n")
+            update(meeting)
+        } catch { problem = error.localizedDescription }
     }
 
     func play(_ segment: Segment) {

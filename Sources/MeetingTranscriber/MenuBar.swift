@@ -268,6 +268,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === setupWindow {
+            workspace.cancelChatSignIn()
             setupWindow = nil
         } else if window === reviewWindow {
             workspace.stopPlayback()

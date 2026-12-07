@@ -12,5 +12,5 @@ wrappers=".build/checkouts/FluidAudio/Sources"
 swiftc -I "$bin/Modules" -I "$wrappers/FastClusterWrapper/include" -I "$wrappers/MachTaskSelfWrapper/include" \
     -F "$bin" -framework MicrosoftCognitiveServicesSpeech -Xlinker -rpath -Xlinker "$bin" \
     -lc++ -o .build/meeting-checks "${objects[@]}" \
-    Sources/MeetingTranscriber/{Meeting,Audio,Azure,LiveTranscription,SpeakerRecognition}.swift Tests/MeetingChecks.swift
+    Sources/MeetingTranscriber/{Meeting,Audio,Azure,LiveTranscription,SpeakerRecognition,ChatGPT,ChatGPTCallback,ChatGPTIdentity}.swift Tests/MeetingChecks.swift
 .build/meeting-checks
