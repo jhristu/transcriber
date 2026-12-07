@@ -35,6 +35,8 @@ Azure Fast Transcription accepts recordings under two hours; live capture stops 
 2. In **Review Meeting**, listen to a clip and assign a persona. If the clip contains only that person, choose **Remember Voice…** before saving the note. On first use, FluidAudio downloads the CAM++ model. The app creates the voice profile on your Mac and stores it in the macOS Keychain.
 3. In later recordings, the app checks up to three clips per speaker against saved profiles locally. Choose **Use Persona** to apply a suggestion. If matching fails, the Azure transcript is still available and **Find Speaker Suggestions** lets you retry.
 
+To prefill names, also enable **Automatically fill strong matches** in Setup. At least two separate clips must agree, each with a similarity score of at least `0.80` and a lead of `0.15` over the next-best match if there is one. These scores are not probabilities. You can edit auto-filled names in Review Meeting; weaker matches remain suggestions, and existing labels take precedence.
+
 Existing personas can be enrolled the next time you label them. Profiles from the earlier pyannoteAI integration need to be enrolled again. Use **Forget Voice…** in Setup to remove a local profile. Speaker matching has no API key or usage fee; Azure transcription is separate.
 
 ## Local checks

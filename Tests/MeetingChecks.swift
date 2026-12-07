@@ -15,10 +15,11 @@ struct MeetingChecks {
         try validateAzureEndpoint()
         try await mockAzureTranscription()
         try checkVoiceMatching()
+        try checkVoiceAutoFill()
         try selectRecordingInputs()
         _ = AudioInput.available()
         print("Passed: track alignment, draft recovery and export, stereo conversion, Azure request and response, audio input discovery")
-        print("Passed: voice clip extraction and speaker matching")
+        print("Passed: voice clip extraction, speaker matching, and automatic labels")
         if ProcessInfo.processInfo.environment["TRANSCRIBER_TEST_LOCAL_MODEL"] == "1" {
             try await testFluidAudioModel()
             print("Passed: FluidAudio recognized a voice from a separate recording and left another voice unidentified")
@@ -206,20 +207,47 @@ struct MeetingChecks {
         let priya: [Float] = [0, 1]
         let profiles = ["Alex": alex, "Priya": priya]
         precondition(SpeakerRecognition.match([alex, alex, priya], against: profiles)
-                     == "Alex")
+                     == .init(persona: "Alex", canAutoFill: true))
         precondition(SpeakerRecognition.match([alex], against: profiles)
-                     == "Alex")
+                     == .init(persona: "Alex", canAutoFill: false))
         let closeProfiles: [String: [Float]] = ["Alex": alex, "Priya": [0.87, 0.493]]
         precondition(SpeakerRecognition.match([alex, alex], against: closeProfiles)
-                     == "Alex")
+                     == .init(persona: "Alex", canAutoFill: false))
         let lowerScore: [Float] = [0.75, 0.661]
         precondition(SpeakerRecognition.match([lowerScore, lowerScore], against: profiles)
                      == nil)
         precondition(SpeakerRecognition.match([lowerScore, lowerScore], against: ["Alex": alex])
-                     == "Alex")
+                     == .init(persona: "Alex", canAutoFill: false))
         precondition(SpeakerRecognition.match([alex, priya], against: profiles) == nil)
         precondition(SpeakerRecognition.match([[0.73, 0.68]], against: profiles) == nil)
         precondition(SpeakerRecognition.match([priya], against: ["Alex": alex]) == nil)
+    }
+
+    static func checkVoiceAutoFill() throws {
+        let matches: [String: SpeakerRecognition.Match] = [
+            "speaker-1": .init(persona: "Alex", canAutoFill: true),
+            "speaker-2": .init(persona: "Priya", canAutoFill: false),
+            "speaker-3": .init(persona: "Casey", canAutoFill: true)
+        ]
+        var draft = Draft(id: UUID(), started: Date(), tracks: [.meeting])
+        draft.results[.meeting] = [Phrase(text: "Hello", offsetMilliseconds: 0, durationMilliseconds: 3_000, speaker: 1)]
+        draft.labels = ["speaker-3": "Pat"]
+        draft.applyVoiceMatches(matches, autoFill: false)
+        precondition(draft.labels == ["speaker-3": "Pat"])
+        precondition(draft.localSpeakerSuggestions == ["speaker-1": "Alex", "speaker-2": "Priya"])
+        precondition(draft.autoFilledSpeakerIDs == nil)
+
+        draft.applyVoiceMatches(matches, autoFill: true)
+        precondition(draft.labels == ["speaker-1": "Alex", "speaker-3": "Pat"])
+        precondition(draft.localSpeakerSuggestions == ["speaker-2": "Priya"])
+        precondition(draft.markdown.contains("Alex: Hello"))
+        var restored = try JSONDecoder().decode(Draft.self, from: JSONEncoder().encode(draft))
+        precondition(restored.autoFilledSpeakerIDs == ["speaker-1"])
+        restored.assignPersona("Jordan", to: "speaker-1")
+        precondition(restored.autoFilledSpeakerIDs?.isEmpty == true)
+        precondition(restored.labels["speaker-1"] == "Jordan")
+        restored.applyVoiceMatches(matches, autoFill: true)
+        precondition(restored.labels["speaker-1"] == "Jordan")
     }
 
     static func testFluidAudioModel() async throws {
@@ -239,7 +267,7 @@ struct MeetingChecks {
         let clips = [clip.speakerID: [clip]]
         let knownMatches = try await recognition.identify(in: later, clips: clips, voiceprints: ["Alex": voiceprint])
         let unknownMatches = try await recognition.identify(in: unknown, clips: clips, voiceprints: ["Alex": voiceprint])
-        guard knownMatches == [clip.speakerID: "Alex"], unknownMatches.isEmpty else {
+        guard knownMatches == [clip.speakerID: .init(persona: "Alex", canAutoFill: false)], unknownMatches.isEmpty else {
             throw MeetingError.message("Unexpected FluidAudio suggestions for test voices: \(knownMatches), \(unknownMatches).")
         }
     }

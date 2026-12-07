@@ -94,6 +94,13 @@ struct SetupView: View {
     private var speakerSetup: some View {
         Section("Optional: Speaker matching") {
             Toggle("Suggest familiar speakers", isOn: $settings.matchSpeakers)
+            if settings.matchSpeakers {
+                Toggle("Automatically fill strong matches", isOn: $settings.autoFillSpeakers)
+                if settings.autoFillSpeakers {
+                    Text("At least two clips must agree. You can change any filled name in Review Speakers.")
+                        .foregroundStyle(.secondary)
+                }
+            }
             if let problem = workspace.voiceStorageProblem {
                 Text(verbatim: problem).foregroundStyle(.secondary)
             }
@@ -281,7 +288,10 @@ struct ReviewView: View {
                             }
                             .font(.callout)
                         }
-                        if workspace.preferences.matchSpeakers, let name = meeting.labels[segment.speakerID],
+                        if meeting.autoFilledSpeakerIDs?.contains(segment.speakerID) == true {
+                            Label("Auto-filled from a voice match", systemImage: "waveform")
+                                .font(.callout).foregroundStyle(.secondary)
+                        } else if workspace.preferences.matchSpeakers, let name = meeting.labels[segment.speakerID],
                                   segment.phrase.speaker != nil {
                             if workspace.enrolledPersonas.contains(name) {
                                 Label("Voice profile saved", systemImage: "checkmark.circle")

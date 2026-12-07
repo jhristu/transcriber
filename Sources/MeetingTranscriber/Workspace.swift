@@ -11,6 +11,7 @@ struct Preferences: Codable {
     var microphoneInput = ""
     private var savedPhraseList: SpeechPhraseList?
     private var speakerMatching: Bool?
+    private var speakerAutoFill: Bool?
     var phraseList: SpeechPhraseList {
         get { savedPhraseList ?? SpeechPhraseList() }
         set { savedPhraseList = newValue }
@@ -19,6 +20,11 @@ struct Preferences: Codable {
     var matchSpeakers: Bool {
         get { speakerMatching ?? false }
         set { speakerMatching = newValue }
+    }
+
+    var autoFillSpeakers: Bool {
+        get { speakerAutoFill ?? false }
+        set { speakerAutoFill = newValue }
     }
 
     static var stored: Self {
@@ -324,10 +330,11 @@ final class Workspace: ObservableObject {
         do {
             var meeting = draft
             let clips = meeting.voiceSamples.filter { meeting.labels[$0.key] == nil }
+            let autoFill = preferences.autoFillSpeakers
             let matches = try await recognition.identify(
                 in: store.wav(.meeting), clips: clips, voiceprints: voiceprints
             )
-            meeting.applyVoiceMatches(matches)
+            meeting.applyVoiceMatches(matches, autoFill: autoFill)
             try store.write(meeting)
             self.draft = meeting
         } catch {

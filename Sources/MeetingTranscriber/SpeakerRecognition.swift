@@ -3,6 +3,11 @@ import FluidAudio
 import Foundation
 
 actor SpeakerRecognition {
+    struct Match: Equatable, Sendable {
+        let persona: String
+        let canAutoFill: Bool
+    }
+
     private var embedder: CampPlusEmbedder?
 
     func enroll(from audio: URL, phrase: Phrase) async throws -> [Float] {
@@ -16,11 +21,11 @@ actor SpeakerRecognition {
     }
 
     func identify(in audio: URL, clips: [String: [Segment]],
-                  voiceprints: [String: [Float]]) async throws -> [String: String] {
+                  voiceprints: [String: [Float]]) async throws -> [String: Match] {
         guard !clips.isEmpty, !voiceprints.isEmpty else { return [:] }
         let file = try AVAudioFile(forReading: audio)
         let model = try await loadModel()
-        var matches: [String: String] = [:]
+        var matches: [String: Match] = [:]
         for (speaker, excerpts) in clips {
             var embeddings: [[Float]] = []
             for excerpt in excerpts {
@@ -64,8 +69,9 @@ actor SpeakerRecognition {
         return meanSquare >= 0.000001 // -60 dBFS RMS
     }
 
-    nonisolated static func match(_ clips: [[Float]], against voiceprints: [String: [Float]]) -> String? {
+    nonisolated static func match(_ clips: [[Float]], against voiceprints: [String: [Float]]) -> Match? {
         var votes: [String: Int] = [:]
+        var strongVotes: [String: Int] = [:]
         for clip in clips {
             let ranked = voiceprints.map { name, profile in
                 (name: name, score: CampPlusEmbedder.cosine(clip, profile))
@@ -74,8 +80,13 @@ actor SpeakerRecognition {
             let margin = ranked.dropFirst().first.map { best.score - $0.score } ?? .infinity
             guard margin >= 0.10 else { continue }
             votes[best.name, default: 0] += 1
+            if best.score >= 0.80 && margin >= 0.15 {
+                strongVotes[best.name, default: 0] += 1
+            }
         }
-        return votes.first(where: { $0.value > clips.count / 2 })?.key
+        guard let winner = votes.first(where: { $0.value > clips.count / 2 })?.key else { return nil }
+        let strong = strongVotes[winner, default: 0]
+        return Match(persona: winner, canAutoFill: strong >= 2 && strong > clips.count / 2)
     }
 }
 
@@ -111,7 +122,18 @@ extension Draft {
         return start..<(start + length)
     }
 
-    mutating func applyVoiceMatches(_ matches: [String: String]) {
-        localSpeakerSuggestions = matches.filter { labels[$0.key] == nil }
+    mutating func applyVoiceMatches(_ matches: [String: SpeakerRecognition.Match], autoFill: Bool) {
+        var suggestions: [String: String] = [:]
+        var autoFilled = autoFilledSpeakerIDs ?? []
+        for (speaker, match) in matches where labels[speaker] == nil {
+            if autoFill && match.canAutoFill {
+                labels[speaker] = match.persona
+                autoFilled.insert(speaker)
+            } else {
+                suggestions[speaker] = match.persona
+            }
+        }
+        localSpeakerSuggestions = suggestions
+        autoFilledSpeakerIDs = autoFilled.isEmpty ? nil : autoFilled
     }
 }

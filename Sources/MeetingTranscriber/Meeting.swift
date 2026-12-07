@@ -50,6 +50,7 @@ struct Draft: Codable {
     var results: [Track: [Phrase]] = [:]
     var labels: [String: String] = [:]
     var localSpeakerSuggestions: [String: String]?
+    var autoFilledSpeakerIDs: Set<String>?
     var title = ""
     var summary = ""
     var actions = ""
@@ -60,6 +61,7 @@ struct Draft: Codable {
     mutating func assignPersona(_ label: String, to speaker: String) {
         labels[speaker] = label.isEmpty ? nil : label
         localSpeakerSuggestions?.removeValue(forKey: speaker)
+        autoFilledSpeakerIDs?.remove(speaker)
     }
 
     var segments: [Segment] {
