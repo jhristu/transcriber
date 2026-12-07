@@ -12,6 +12,19 @@ struct Preferences: Codable {
     private var savedPhraseList: SpeechPhraseList?
     private var speakerMatching: Bool?
     private var speakerAutoFill: Bool?
+    private var liveCaptionsEnabled: Bool?
+    private var liveSpeechRegion: String?
+
+    var enableLiveCaptions: Bool {
+        get { liveCaptionsEnabled ?? false }
+        set { liveCaptionsEnabled = newValue }
+    }
+
+    var liveRegion: String {
+        get { liveSpeechRegion ?? "" }
+        set { liveSpeechRegion = newValue }
+    }
+
     var phraseList: SpeechPhraseList {
         get { savedPhraseList ?? SpeechPhraseList() }
         set { savedPhraseList = newValue }
@@ -38,6 +51,41 @@ struct Preferences: Codable {
 }
 
 @MainActor
+final class LiveCaptions: ObservableObject {
+    enum Status {
+        case connecting
+        case listening
+        case live
+        case unavailable(String)
+    }
+
+    struct Channel {
+        var text = LiveCaptionText()
+        var status: Status = .connecting
+    }
+
+    @Published private(set) var channels: [Track: Channel] = [:]
+    private var recording: UUID?
+
+    func begin(_ id: UUID, tracks: [Track]) {
+        recording = id
+        channels = Dictionary(uniqueKeysWithValues: tracks.map { ($0, Channel()) })
+    }
+
+    func change(_ track: Track, recording id: UUID, status: Status? = nil, text: LiveCaptionText? = nil) {
+        guard recording == id, var channel = channels[track] else { return }
+        if let status { channel.status = status }
+        if let text { channel.text = text }
+        channels[track] = channel
+    }
+
+    func end() {
+        recording = nil
+        channels = [:]
+    }
+}
+
+@MainActor
 final class Workspace: ObservableObject {
     private static let savedNoteKey = "lastSavedNotePath"
 
@@ -54,12 +102,14 @@ final class Workspace: ObservableObject {
     let notices = PassthroughSubject<String, Never>()
     let reviewReady = PassthroughSubject<UUID, Never>()
     @Published private(set) var problem: String?
+    let liveCaptions = LiveCaptions()
 
     private let store = DraftStore(root: URL.applicationSupportDirectory
         .appending(path: "Meeting Transcriber").appending(path: "Draft"))
     private let azure = AzureClient()
     private let recognition = SpeakerRecognition()
     private var recorders: [Track: AudioRecorder] = [:]
+    private var captionTasks: [Task<Void, Never>] = []
     private var monitor: Task<Void, Never>?
     private var sleepAssertion: NSObjectProtocol?
     private var player: AVAudioPlayer?
@@ -103,6 +153,9 @@ final class Workspace: ObservableObject {
     func savePreferences(_ settings: Preferences, speechKey: String) throws {
         _ = try AzureClient.azureURL(settings.speechEndpoint, domain: "cognitiveservices.azure.com")
         guard settings.vault != nil else { throw MeetingError.message("Choose an Obsidian folder.") }
+        if settings.enableLiveCaptions && settings.liveRegion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw MeetingError.message("Enter your Azure Speech resource region for live captions.")
+        }
         if !speechKey.isEmpty { try Credentials.set(speechKey, for: Credentials.speech) }
         guard try Credentials.get(Credentials.speech) != nil else {
             throw MeetingError.message("Enter the Azure Speech resource key.")
@@ -127,21 +180,29 @@ final class Workspace: ObservableObject {
             let meeting = Draft(id: UUID(), started: Date(), tracks: Track.allCases.filter { selected[$0] != nil })
             try store.write(meeting)
             draft = meeting
+            let client = liveClient(for: meeting)
+            var streams: [Track: CaptionAudioStream] = [:]
             var opening: [Track: AudioRecorder] = [:]
             do {
                 for track in meeting.tracks {
                     guard let device = selected[track] else { continue }
                     let recorder = AudioRecorder()
                     opening[track] = recorder
-                    try recorder.start(device: device, url: store.raw(track))
+                    let audio = client.map { _ in
+                        AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(512))
+                    }
+                    if let audio { streams[track] = CaptionAudioStream(audio.stream, audio.continuation) }
+                    try recorder.start(device: device, url: store.raw(track), live: audio?.continuation)
                 }
             } catch {
                 opening.values.forEach { $0.stop() }
+                liveCaptions.end()
                 try store.discard()
                 draft = nil
                 throw error
             }
             recorders = opening
+            if let client { startCaptions(client, streams: streams, recording: meeting.id) }
             recordingSince = Date()
             sleepAssertion = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
                                                                   reason: "Recording a meeting")
@@ -164,10 +225,58 @@ final class Workspace: ObservableObject {
         } catch { problem = error.localizedDescription }
     }
 
+    private func liveClient(for meeting: Draft) -> LiveTranscription? {
+        guard preferences.enableLiveCaptions else { return nil }
+        liveCaptions.begin(meeting.id, tracks: meeting.tracks)
+        do {
+            let region = preferences.liveRegion.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !region.isEmpty else {
+                throw MeetingError.message("Add your Azure Speech resource region under Live captions in Setup.")
+            }
+            guard let key = try Credentials.get(Credentials.speech) else {
+                throw MeetingError.message("Enter your Azure Speech key in Setup to use live captions.")
+            }
+            return LiveTranscription(region: region, key: key)
+        } catch {
+            for track in meeting.tracks {
+                liveCaptions.change(track, recording: meeting.id, status: .unavailable(error.localizedDescription))
+            }
+            return nil
+        }
+    }
+
+    private typealias CaptionAudioStream = (stream: AsyncThrowingStream<Data, Error>,
+                                            continuation: AsyncThrowingStream<Data, Error>.Continuation)
+
+    private func startCaptions(_ client: LiveTranscription, streams: [Track: CaptionAudioStream],
+                               recording id: UUID) {
+        let captions = liveCaptions
+        captionTasks = streams.map { track, audio in
+            Task {
+                defer { audio.continuation.finish() }
+                do {
+                    try await client.run(audio: audio.stream) {
+                        await captions.change(track, recording: id, status: .listening)
+                    } update: { text in
+                        await captions.change(track, recording: id, status: .live, text: text)
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    let status = (error as? MeetingError)?.errorDescription
+                        ?? "Live captions disconnected. Check your connection and Azure settings. Recording continues."
+                    captions.change(track, recording: id, status: .unavailable(status))
+                }
+            }
+        }
+    }
+
     func stop(interrupted: Bool = false) async {
         guard var meeting = draft, recordingSince != nil else { return }
         if !interrupted { monitor?.cancel() }
         monitor = nil
+        captionTasks.forEach { $0.cancel() }
+        captionTasks = []
+        liveCaptions.end()
         var times: [Track: UInt64] = [:]
         for (track, recorder) in recorders { times[track] = recorder.stop() }
         recorders = [:]

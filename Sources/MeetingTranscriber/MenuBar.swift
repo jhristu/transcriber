@@ -23,6 +23,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     private var statusItem: NSStatusItem?
     private var setupWindow: NSWindow?
     private var reviewWindow: NSWindow?
+    private var captionsWindow: NSWindow?
     private var dismissNotice: Task<Void, Never>?
     private var subscriptions = Set<AnyCancellable>()
 
@@ -44,6 +45,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
 
         workspace.$recordingSince.map { $0 != nil }.removeDuplicates().sink { [weak self] recording in
             self?.updateIcon(recording: recording)
+            if !recording { self?.captionsWindow?.close() }
         }.store(in: &subscriptions)
         workspace.notices.sink { [weak self] message in
             self?.showNotice(message)
@@ -76,6 +78,9 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         if let since = workspace.recordingSince {
             addItem("Recording since \(since.formatted(date: .omitted, time: .shortened))")
             addItem("Stop and Transcribe", #selector(stopRecording))
+            if workspace.preferences.enableLiveCaptions {
+                addItem("Show Live Captions…", #selector(showLiveCaptions))
+            }
         } else if let activity = workspace.activity {
             addItem(activity)
         } else {
@@ -178,7 +183,14 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         }
     }
 
-    @objc private func startRecording() { Task { await workspace.start() } }
+    @objc private func startRecording() {
+        Task {
+            await workspace.start()
+            if workspace.recordingSince != nil, workspace.preferences.enableLiveCaptions {
+                showLiveCaptions()
+            }
+        }
+    }
 
     @objc private func stopRecording() { Task { await workspace.stop() } }
     @objc private func transcribe() { Task { await workspace.transcribe() } }
@@ -227,6 +239,19 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     }
 
+    @objc private func showLiveCaptions() {
+        guard workspace.recordingSince != nil, workspace.preferences.enableLiveCaptions else { return }
+        if captionsWindow == nil {
+            let dualInput = workspace.liveCaptions.channels.count > 1
+            let window = makeWindow("Live Captions", size: NSSize(width: 560, height: dualInput ? 440 : 280),
+                                    view: LiveCaptionsView(captions: workspace.liveCaptions))
+            window.contentMinSize = NSSize(width: 360, height: dualInput ? 320 : 220)
+            captionsWindow = window
+        }
+        NSApp.activate()
+        captionsWindow?.makeKeyAndOrderFront(nil)
+    }
+
     private func makeWindow<Content: View>(_ title: String, size: NSSize, view: Content) -> NSWindow {
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.title = title
@@ -247,6 +272,8 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         } else if window === reviewWindow {
             workspace.stopPlayback()
             reviewWindow = nil
+        } else if window === captionsWindow {
+            captionsWindow = nil
         }
     }
 

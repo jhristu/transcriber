@@ -98,7 +98,7 @@ final class AudioRecorder {
         }
     }
 
-    func start(device: AudioInput, url: URL) throws {
+    func start(device: AudioInput, url: URL, live: AsyncThrowingStream<Data, Error>.Continuation? = nil) throws {
         let input = engine.inputNode
         var id = device.device
         guard let unit = input.audioUnit,
@@ -114,8 +114,13 @@ final class AudioRecorder {
         settings.removeValue(forKey: AVLinearPCMIsNonInterleaved)
         file = try AVAudioFile(forWriting: url, settings: settings,
                                commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+        let captionAudio = live.flatMap { LiveCaptionAudio(input: format, stream: $0) }
+        if captionAudio == nil {
+            live?.finish(throwing: MeetingError.message("This input couldn’t be converted for live captions."))
+        }
         input.installTap(onBus: 0, bufferSize: 2_048, format: format) { [weak self] buffer, time in
             self?.append(buffer, time: time)
+            captionAudio?.append(buffer)
         }
         installed = true
         try engine.start()
@@ -142,6 +147,57 @@ final class AudioRecorder {
             file = nil
             return firstSample
         }
+    }
+}
+
+// Owned by one input tap; conversion never waits on the network.
+final class LiveCaptionAudio {
+    private let converter: AVAudioConverter
+    private let stream: AsyncThrowingStream<Data, Error>.Continuation
+    private var active = true
+
+    init?(input: AVAudioFormat, stream: AsyncThrowingStream<Data, Error>.Continuation) {
+        guard let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: AudioFile.speechSampleRate,
+                                         channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: input, to: output) else { return nil }
+        converter.downmix = true
+        self.converter = converter
+        self.stream = stream
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        guard active, buffer.frameLength > 0 else { return }
+        let format = converter.outputFormat
+        let frames = ceil(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate)
+        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames) + 256) else {
+            fail()
+            return
+        }
+        var provided = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, inputStatus in
+            inputStatus.pointee = provided ? .noDataNow : .haveData
+            guard !provided else { return nil }
+            provided = true
+            return buffer
+        }
+        guard status != .error, let samples = output.int16ChannelData?[0] else {
+            fail()
+            return
+        }
+        guard output.frameLength > 0 else { return }
+        let bytes = Data(bytes: samples, count: Int(output.frameLength) * MemoryLayout<Int16>.size)
+        switch stream.yield(bytes) {
+        case .enqueued: break
+        case .dropped: fail("The live caption connection fell behind. Recording continues.")
+        case .terminated: active = false
+        @unknown default: fail()
+        }
+    }
+
+    private func fail(_ message: String = "This input couldn’t be converted for live captions.") {
+        active = false
+        stream.finish(throwing: MeetingError.message(message))
     }
 }
 

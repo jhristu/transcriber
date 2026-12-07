@@ -14,16 +14,58 @@ struct MeetingChecks {
         }
         try validateAzureEndpoint()
         try await mockAzureTranscription()
+        try checkLiveCaptions()
+        try await checkLiveAudio()
         try checkVoiceMatching()
         try checkVoiceAutoFill()
         try selectRecordingInputs()
         _ = AudioInput.available()
         print("Passed: track alignment, draft recovery and export, stereo conversion, Azure request and response, audio input discovery")
+        print("Passed: live caption SDK configuration, incremental text, and continuous PCM conversion")
         print("Passed: voice clip extraction, speaker matching, and automatic labels")
         if ProcessInfo.processInfo.environment["TRANSCRIBER_TEST_LOCAL_MODEL"] == "1" {
             try await testFluidAudioModel()
             print("Passed: FluidAudio recognized a voice from a separate recording and left another voice unidentified")
         }
+    }
+
+    static func checkLiveCaptions() throws {
+        let client = LiveTranscription(region: "swedencentral", key: "test")
+        let configuration = try client.configuration()
+        precondition(configuration.region == "swedencentral")
+        precondition(configuration.model == "mai-transcribe-2-streaming")
+
+        var text = LiveCaptionText()
+        text.setPartial("Hello world")
+        text.setPartial("Hello there")
+        precondition(text.confirmed.isEmpty && text.partial == "Hello there")
+        text.finishPhrase("Hello there!")
+        text.setPartial("Unrecognized")
+        text.finishPhrase("")
+        precondition(text.confirmed == "Hello there! " && text.partial.isEmpty)
+        text.finishPhrase("Good morning.")
+        precondition(text.confirmed == "Hello there! Good morning. " && text.partial.isEmpty)
+    }
+
+    static func checkLiveAudio() async throws {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480)!
+        input.frameLength = 480
+        for frame in 0..<480 {
+            input.floatChannelData![0][frame] = 0.25
+            input.floatChannelData![1][frame] = 0.5
+        }
+        let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+        let audio = LiveCaptionAudio(input: format, stream: continuation)!
+        for _ in 0..<10 { audio.append(input) }
+        continuation.finish()
+
+        var bytes = Data()
+        for try await chunk in stream { bytes.append(chunk) }
+        // A stateful resampler may retain a few frames; it should still produce about 100 ms of mono PCM16.
+        precondition((3_100...3_220).contains(bytes.count) && bytes.count.isMultiple(of: 2))
+        let middle = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 1_600, as: Int16.self) }
+        precondition(middle > 0)
     }
 
     static func selectRecordingInputs() throws {

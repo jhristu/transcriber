@@ -33,6 +33,17 @@ struct SetupView: View {
                     }
                 }
             }
+            Section("Optional: Live captions") {
+                Toggle("Show captions while recording", isOn: $settings.enableLiveCaptions)
+                if settings.enableLiveCaptions {
+                    TextField("Azure Speech region", text: $settings.liveRegion, prompt: Text("e.g. swedencentral"))
+                        .disableAutocorrection(true)
+                    Text("Use the region that matches your Azure Speech key. Audio streams to MAI-Transcribe-2-Streaming while you record.")
+                        .foregroundStyle(.secondary)
+                    Link("See supported regions",
+                         destination: URL(string: "https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe-2-streaming#availability-and-regions")!)
+                }
+            }
             Section("Audio inputs") {
                 inputPicker("Meeting Feed", selection: $settings.meetingInput, defaultLabel: "None")
                 inputPicker("Microphone", selection: $settings.microphoneInput, defaultLabel: "System Default")
@@ -144,6 +155,122 @@ struct SetupView: View {
                                           speechKey: speechKey.trimmingCharacters(in: .whitespacesAndNewlines))
             dismiss()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct LiveCaptionsView: View {
+    @ObservedObject var captions: LiveCaptions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            let tracks = Track.allCases.filter { captions.channels[$0] != nil }
+            ForEach(tracks, id: \.self) { track in
+                if track != tracks.first { Divider() }
+                if let channel = captions.channels[track] {
+                    captionPane(track: track, channel: channel)
+                }
+            }
+            Divider()
+            Label("Speaker labels are added after you stop recording.", systemImage: "person.2")
+                .font(.footnote)
+                .foregroundStyle(.primary.opacity(0.8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(minWidth: 360, minHeight: captions.channels.count > 1 ? 320 : 220)
+    }
+
+    private func captionPane(track: Track, channel: LiveCaptions.Channel) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Label(track.title, systemImage: track == .microphone ? "mic" : "waveform")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 4)
+                    captionStatus(channel.status)
+                }
+                if case let .unavailable(message) = channel.status {
+                    Text(verbatim: message)
+                        .font(.callout)
+                        .foregroundStyle(.primary.opacity(0.8))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .background(.primary.opacity(0.045))
+
+            let confirmed = channel.text.confirmed.trimmingCharacters(in: .whitespacesAndNewlines)
+            let partial = channel.text.partial.trimmingCharacters(in: .whitespacesAndNewlines)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if confirmed.isEmpty && partial.isEmpty, let message = channel.status.emptyMessage {
+                            Text(message)
+                                .font(.callout)
+                                .foregroundStyle(.primary.opacity(0.8))
+                        }
+
+                        let fixed = Text(verbatim: confirmed)
+                        let draft = Text(verbatim: partial).italic().foregroundColor(.primary.opacity(0.8))
+                        if !confirmed.isEmpty || !partial.isEmpty {
+                            let pause = confirmed.isEmpty || partial.isEmpty ? "" : "\n"
+                            Text("\(fixed)\(pause)\(draft)")
+                                .font(.title3)
+                                .lineSpacing(4)
+                                .textSelection(.enabled)
+                            Color.clear.frame(height: 1).id("latest")
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 11)
+                }
+                .contentMargins(.trailing, 4, for: .scrollIndicators)
+                .onChange(of: channel.text, initial: true) {
+                    scroll.scrollTo("latest", anchor: .bottom)
+                }
+            }
+            .background(Color(nsColor: .textBackgroundColor))
+        }
+    }
+
+    @ViewBuilder
+    private func captionStatus(_ status: LiveCaptions.Status) -> some View {
+        HStack(spacing: 5) {
+            switch status {
+            case .connecting:
+                ProgressView().controlSize(.mini).accessibilityHidden(true)
+                Text("Connecting")
+            case .listening:
+                Image(systemName: "circle").font(.system(size: 7, weight: .semibold)).accessibilityHidden(true)
+                Text("Listening")
+            case .live:
+                Image(systemName: "circle.fill").font(.system(size: 7))
+                    .foregroundStyle(Color(nsColor: .systemGreen)).accessibilityHidden(true)
+                Text("Live")
+            case .unavailable:
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color(nsColor: .systemOrange)).accessibilityHidden(true)
+                Text("Unavailable")
+            }
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.primary.opacity(0.8))
+    }
+}
+
+private extension LiveCaptions.Status {
+    var emptyMessage: String? {
+        switch self {
+        case .connecting: return "Waiting for Azure Speech to connect."
+        case .listening, .live: return "Captions will appear here when someone speaks."
+        case .unavailable: return nil
+        }
     }
 }
 
