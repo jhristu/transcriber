@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Meeting Transcriber</title>
+  <desc>A blue waveform above two lines of text inside a speech bubble.</desc>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.75" y2="1">
+      <stop stop-color="#4779E5"/>
+      <stop offset="1" stop-color="#203A8A"/>
+    </linearGradient>
+    <linearGradient id="bubble" x2="0" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E5EEFF"/>
+    </linearGradient>
+  </defs>
+  <path fill="#142D6C" d="M512 72C901 72 960 131 960 520S901 968 512 968 64 909 64 520 123 72 512 72Z"/>
+  <path fill="url(#tile)" d="M512 56C901 56 960 115 960 504S901 952 512 952 64 893 64 504 123 56 512 56Z"/>
+  <path fill="url(#bubble)" d="M357 248h310c54 0 97 43 97 97v247c0 54-43 97-97 97H462l-94 83c-12 9-29 1-29-14v-71c-45-8-79-47-79-95V345c0-54 43-97 97-97Z"/>
+  <path fill="none" stroke="#2B57BA" stroke-width="43" stroke-linecap="round" d="M372 405v31m70-61v91m70-124v157m70-110v63m70-47v31"/>
+  <path fill="none" stroke="#5877AD" stroke-width="39" stroke-linecap="round" d="M372 555h280m-280 61h198"/>
+</svg>

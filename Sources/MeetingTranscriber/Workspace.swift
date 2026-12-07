@@ -1,0 +1,282 @@
+import AppKit
+import AVFoundation
+import Combine
+import Foundation
+
+struct Preferences: Codable {
+    var speechEndpoint = ""
+    var vault: URL?
+    var meetingInput = ""
+    var microphoneInput = ""
+    static var stored: Self {
+        guard let data = UserDefaults.standard.data(forKey: "settings") else { return Self() }
+        return (try? JSONDecoder().decode(Self.self, from: data)) ?? Self()
+    }
+
+    func persist() throws {
+        UserDefaults.standard.set(try JSONEncoder().encode(self), forKey: "settings")
+    }
+}
+
+@MainActor
+final class Workspace: ObservableObject {
+    @Published var preferences = Preferences.stored
+    @Published private(set) var draft: Draft?
+    @Published private(set) var devices: [AudioInput] = []
+    @Published private(set) var activity: String?
+    @Published private(set) var recordingSince: Date?
+    @Published private(set) var personas: [String] = UserDefaults.standard.stringArray(forKey: "personas") ?? []
+    @Published private(set) var playing: String?
+    let notices = PassthroughSubject<String, Never>()
+    let reviewReady = PassthroughSubject<UUID, Never>()
+    @Published private(set) var problem: String?
+
+    private let store = DraftStore(root: URL.applicationSupportDirectory
+        .appending(path: "Meeting Transcriber").appending(path: "Draft"))
+    private let azure = AzureClient()
+    private var recorders: [Track: AudioRecorder] = [:]
+    private var monitor: Task<Void, Never>?
+    private var sleepAssertion: NSObjectProtocol?
+    private var player: AVAudioPlayer?
+    private var playback: Task<Void, Never>?
+    private var loadFailed = false
+
+    var busy: Bool { activity != nil }
+    var configured: Bool { !preferences.speechEndpoint.isEmpty && preferences.vault != nil }
+    var canStart: Bool { configured && !busy && draft == nil && !loadFailed }
+    var hasDraft: Bool { draft != nil || loadFailed }
+    init() {
+        refreshDevices()
+        do {
+            draft = try store.load()
+            if draft?.savedNote != nil {
+                try store.discard()
+                draft = nil
+            }
+        } catch {
+            loadFailed = draft == nil
+            problem = "Couldn’t recover the local draft: \(error.localizedDescription)"
+        }
+    }
+
+    func refreshDevices() {
+        devices = AudioInput.available()
+    }
+
+    func savePreferences(_ settings: Preferences, speechKey: String) throws {
+        _ = try AzureClient.azureURL(settings.speechEndpoint, domain: "cognitiveservices.azure.com")
+        guard settings.vault != nil else { throw MeetingError.message("Choose an Obsidian folder.") }
+        if !speechKey.isEmpty { try Credentials.set(speechKey, for: Credentials.speech) }
+        guard try Credentials.get(Credentials.speech) != nil else {
+            throw MeetingError.message("Enter the Azure Speech resource key.")
+        }
+        try settings.persist()
+        preferences = settings
+    }
+
+    func start() async {
+        guard canStart else { return }
+        activity = "Preparing inputs…"
+        problem = nil
+        defer { activity = nil }
+        do {
+            refreshDevices()
+            let selected = try AudioInput.recordingInputs(from: devices, meetingID: preferences.meetingInput,
+                                                          microphoneID: preferences.microphoneInput,
+                                                          defaultDevice: AudioInput.defaultDevice)
+            guard await AVCaptureDevice.requestAccess(for: .audio) else {
+                throw MeetingError.message("Allow microphone access in System Settings → Privacy & Security → Microphone.")
+            }
+            let meeting = Draft(id: UUID(), started: Date(), tracks: Track.allCases.filter { selected[$0] != nil })
+            try store.write(meeting)
+            draft = meeting
+            var opening: [Track: AudioRecorder] = [:]
+            do {
+                for track in meeting.tracks {
+                    guard let device = selected[track] else { continue }
+                    let recorder = AudioRecorder()
+                    opening[track] = recorder
+                    try recorder.start(device: device, url: store.raw(track))
+                }
+            } catch {
+                opening.values.forEach { $0.stop() }
+                try store.discard()
+                draft = nil
+                throw error
+            }
+            recorders = opening
+            recordingSince = Date()
+            sleepAssertion = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
+                                                                  reason: "Recording a meeting")
+            monitor = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled, let self, let start = recordingSince else { return }
+                    let elapsed = Date().timeIntervalSince(start)
+                    if elapsed > 5 && recorders.values.contains(where: { !$0.healthy }) {
+                        await stop(interrupted: true)
+                        return
+                    }
+                    if elapsed >= AudioFile.maxSeconds - 5 {
+                        monitor = nil
+                        await stop()
+                        return
+                    }
+                }
+            }
+        } catch { problem = error.localizedDescription }
+    }
+
+    func stop(interrupted: Bool = false) async {
+        guard var meeting = draft, recordingSince != nil else { return }
+        if !interrupted { monitor?.cancel() }
+        monitor = nil
+        var times: [Track: UInt64] = [:]
+        for (track, recorder) in recorders { times[track] = recorder.stop() }
+        recorders = [:]
+        recordingSince = nil
+        if let sleepAssertion { ProcessInfo.processInfo.endActivity(sleepAssertion) }
+        sleepAssertion = nil
+        if let origin = times.values.min() {
+            meeting.delays = times.mapValues { Int(AVAudioTime.seconds(forHostTime: $0 - origin) * 1_000) }
+        }
+        let expectedTrackCount = meeting.tracks.count
+        meeting.tracks = meeting.tracks.filter { times[$0] != nil }
+        do {
+            try store.write(meeting)
+            draft = meeting
+            guard !meeting.tracks.isEmpty else {
+                throw MeetingError.message("No audio was captured. Discard this recording and check your inputs.")
+            }
+            if interrupted || meeting.tracks.count < expectedTrackCount {
+                problem = "An audio input stopped early. Check your devices, then transcribe the audio captured so far."
+                return
+            }
+            await transcribe()
+        } catch { problem = error.localizedDescription }
+    }
+
+    func transcribe() async {
+        guard !busy, recordingSince == nil, var meeting = draft,
+              !meeting.tracks.isEmpty, !meeting.ready else { return }
+        activity = "Preparing audio…"
+        problem = nil
+        defer { activity = nil }
+        do {
+            guard let key = try Credentials.get(Credentials.speech) else {
+                throw MeetingError.message("Add your Azure Speech key in Setup.")
+            }
+            let endpoint = preferences.speechEndpoint
+            for track in meeting.tracks where meeting.results[track] == nil {
+                let wav = store.wav(track)
+                if !FileManager.default.fileExists(atPath: wav.path) {
+                    let raw = store.raw(track)
+                    try await Task.detached { try AudioFile.makeUpload(from: raw, to: wav) }.value
+                }
+                activity = "Transcribing \(track.title.lowercased())…"
+                meeting.results[track] = try await azure.transcribe(
+                    wav, endpoint: endpoint, key: key, diarize: track == .meeting
+                )
+                try store.write(meeting)
+                draft = meeting
+            }
+            reviewReady.send(meeting.id)
+        } catch { problem = error.localizedDescription }
+    }
+
+    func edit<Value>(_ key: WritableKeyPath<Draft, Value>, _ value: Value) {
+        guard !busy, var meeting = draft, meeting.ready, meeting.savedNote == nil else { return }
+        meeting[keyPath: key] = value
+        update(meeting)
+    }
+
+    func label(_ speaker: String, as label: String) {
+        guard !busy, var meeting = draft, meeting.ready, meeting.savedNote == nil else { return }
+        meeting.assignPersona(label, to: speaker)
+        update(meeting)
+    }
+
+    func addPersona(_ text: String) -> String? {
+        let name = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !name.isEmpty else { return nil }
+        if let existing = personas.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            return existing
+        }
+        personas.append(name)
+        personas.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+        UserDefaults.standard.set(personas, forKey: "personas")
+        return name
+    }
+
+    private func update(_ meeting: Draft) {
+        draft = meeting
+        do { try store.write(meeting) } catch { problem = error.localizedDescription }
+    }
+
+    func play(_ segment: Segment) {
+        let wasPlaying = playing == segment.id
+        stopPlayback()
+        guard !wasPlaying else { return }
+        do {
+            let player = try AVAudioPlayer(contentsOf: store.wav(segment.track))
+            let start = max(0, Double(segment.phrase.offsetMilliseconds) / 1_000)
+            let clipMilliseconds = min(8_000, max(500, segment.phrase.durationMilliseconds))
+            let length = Double(clipMilliseconds) / 1_000
+            guard start < player.duration else { throw MeetingError.message("This clip lies outside the recording.") }
+            player.currentTime = start
+            guard player.play() else { throw MeetingError.message("Couldn’t play the clip.") }
+            self.player = player
+            playing = segment.id
+            playback = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(min(length, player.duration - start)))
+                if !Task.isCancelled { self?.stopPlayback() }
+            }
+        } catch { problem = error.localizedDescription }
+    }
+
+    func stopPlayback() {
+        playback?.cancel()
+        playback = nil
+        player?.stop()
+        player = nil
+        playing = nil
+    }
+
+    func saveNote() {
+        guard !busy, var meeting = draft, meeting.ready else { return }
+        problem = nil
+        stopPlayback()
+        do {
+            let note: URL
+            if let existingNote = meeting.savedNote {
+                note = existingNote
+            } else {
+                guard let folder = preferences.vault else {
+                    throw MeetingError.message("Choose an Obsidian folder in Setup, then try saving again.")
+                }
+                note = try store.save(meeting, to: folder)
+                meeting.savedNote = note
+                draft = meeting
+            }
+            try store.write(meeting)
+            try store.discard()
+            draft = nil
+            notices.send("Note saved. Temporary audio deleted.")
+        } catch {
+            problem = meeting.savedNote == nil ? error.localizedDescription :
+                "The note was saved, but cleanup failed. Retry cleanup: \(error.localizedDescription)"
+        }
+    }
+
+    func discard() {
+        guard !busy, recordingSince == nil else { return }
+        stopPlayback()
+        do {
+            try store.discard()
+            draft = nil
+            loadFailed = false
+            problem = nil
+            notices.send("Local draft deleted.")
+        } catch { problem = error.localizedDescription }
+    }
+}
