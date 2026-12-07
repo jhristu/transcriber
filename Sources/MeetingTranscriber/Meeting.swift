@@ -170,6 +170,26 @@ struct DraftStore {
         }
     }
 
+    static func latestNote(in folder: URL) throws -> URL? {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .creationDateKey, .contentModificationDateKey]
+        let files = try FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles
+        )
+        var latest: (url: URL, date: Date)?
+        for file in files where file.pathExtension == "md" {
+            // Exports end in " - <draft UUID>.md"; the folder can also contain unrelated notes.
+            let stem = file.deletingPathExtension().lastPathComponent
+            guard stem.dropLast(36).hasSuffix(" - "),
+                  UUID(uuidString: String(stem.suffix(36))) != nil,
+                  let values = try? file.resourceValues(forKeys: keys),
+                  values.isRegularFile == true,
+                  let date = values.creationDate ?? values.contentModificationDate else { continue }
+            if let latest, latest.date >= date { continue }
+            latest = (file, date)
+        }
+        return latest?.url
+    }
+
     func save(_ draft: Draft, to folder: URL) throws -> URL {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory),

@@ -21,11 +21,14 @@ struct Preferences: Codable {
 
 @MainActor
 final class Workspace: ObservableObject {
+    private static let savedNoteKey = "lastSavedNotePath"
+
     @Published var preferences = Preferences.stored
     @Published private(set) var draft: Draft?
     @Published private(set) var devices: [AudioInput] = []
     @Published private(set) var activity: String?
     @Published private(set) var recordingSince: Date?
+    @Published private(set) var savedNote: URL?
     @Published private(set) var personas: [String] = UserDefaults.standard.stringArray(forKey: "personas") ?? []
     @Published private(set) var playing: String?
     let notices = PassthroughSubject<String, Never>()
@@ -47,10 +50,14 @@ final class Workspace: ObservableObject {
     var canStart: Bool { configured && !busy && draft == nil && !loadFailed }
     var hasDraft: Bool { draft != nil || loadFailed }
     init() {
+        if let path = UserDefaults.standard.string(forKey: Self.savedNoteKey) {
+            savedNote = URL(fileURLWithPath: path, isDirectory: false)
+        }
         refreshDevices()
         do {
             draft = try store.load()
-            if draft?.savedNote != nil {
+            if let note = draft?.savedNote {
+                rememberSavedNote(note)
                 try store.discard()
                 draft = nil
             }
@@ -268,6 +275,17 @@ final class Workspace: ObservableObject {
         playing = nil
     }
 
+    func lastNoteToOpen() throws -> URL? {
+        if let savedNote { return savedNote }
+        guard let folder = preferences.vault else { return nil }
+        return try DraftStore.latestNote(in: folder)
+    }
+
+    private func rememberSavedNote(_ note: URL) {
+        savedNote = note
+        UserDefaults.standard.set(note.path(percentEncoded: false), forKey: Self.savedNoteKey)
+    }
+
     func saveNote() {
         guard !busy, var meeting = draft, meeting.ready else { return }
         problem = nil
@@ -284,6 +302,7 @@ final class Workspace: ObservableObject {
                 meeting.savedNote = note
                 draft = meeting
             }
+            rememberSavedNote(note)
             try store.write(meeting)
             try store.discard()
             draft = nil

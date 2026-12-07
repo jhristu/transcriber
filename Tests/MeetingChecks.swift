@@ -77,6 +77,14 @@ struct MeetingChecks {
         let discarded = try store.load()
         precondition(discarded == nil)
         precondition(FileManager.default.fileExists(atPath: note.path))
+
+        let newerDraft = Draft(id: UUID(), started: draft.started, tracks: [.meeting])
+        let newerNote = try store.save(newerDraft, to: directory)
+        try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSinceNow: -60)],
+                                              ofItemAtPath: note.path)
+        try Data().write(to: directory.appending(path: "Unrelated.md"))
+        let latest = try DraftStore.latestNote(in: directory)
+        precondition(latest?.lastPathComponent == newerNote.lastPathComponent)
     }
 
     static func convertStereoToAzureFormat() throws {

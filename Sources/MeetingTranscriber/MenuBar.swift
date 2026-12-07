@@ -97,6 +97,11 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         }
 
         menu.addItem(.separator())
+        addItem("Open Last Note", #selector(openLastNote),
+                enabled: workspace.savedNote != nil || workspace.preferences.vault != nil)
+        if workspace.savedNote != nil {
+            addItem("Show Saved Note in Finder", #selector(showSavedNote))
+        }
         addItem("Open Notes Folder in Finder", #selector(openNotesFolder),
                 enabled: workspace.preferences.vault != nil)
 
@@ -254,6 +259,25 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         guard let window = reviewWindow, window.level == .floating, window.isVisible,
               !window.isMiniaturized else { return }
         window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func showSavedNote() {
+        if let note = workspace.savedNote { NSWorkspace.shared.activateFileViewerSelecting([note]) }
+    }
+
+    @objc private func openLastNote() {
+        do {
+            guard let note = try workspace.lastNoteToOpen() else {
+                showNotice("No saved meeting notes were found in the notes folder.", isError: true)
+                return
+            }
+            guard try note.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                  NSWorkspace.shared.open(note) else {
+                throw MeetingError.message("The file is unavailable or no app can open it.")
+            }
+        } catch {
+            showNotice("Couldn’t open the last note. \(error.localizedDescription)", isError: true)
+        }
     }
 
     @objc private func openNotesFolder() {
