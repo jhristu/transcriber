@@ -10,9 +10,15 @@ struct Preferences: Codable {
     var meetingInput = ""
     var microphoneInput = ""
     private var savedPhraseList: SpeechPhraseList?
+    private var speakerMatching: Bool?
     var phraseList: SpeechPhraseList {
         get { savedPhraseList ?? SpeechPhraseList() }
         set { savedPhraseList = newValue }
+    }
+
+    var matchSpeakers: Bool {
+        get { speakerMatching ?? false }
+        set { speakerMatching = newValue }
     }
 
     static var stored: Self {
@@ -37,6 +43,8 @@ final class Workspace: ObservableObject {
     @Published private(set) var savedNote: URL?
     @Published private(set) var personas: [String] = UserDefaults.standard.stringArray(forKey: "personas") ?? []
     @Published private(set) var playing: String?
+    @Published private var voiceprints: [String: [Float]] = [:]
+    @Published private(set) var voiceStorageProblem: String?
     let notices = PassthroughSubject<String, Never>()
     let reviewReady = PassthroughSubject<UUID, Never>()
     @Published private(set) var problem: String?
@@ -44,6 +52,7 @@ final class Workspace: ObservableObject {
     private let store = DraftStore(root: URL.applicationSupportDirectory
         .appending(path: "Meeting Transcriber").appending(path: "Draft"))
     private let azure = AzureClient()
+    private let recognition = SpeakerRecognition()
     private var recorders: [Track: AudioRecorder] = [:]
     private var monitor: Task<Void, Never>?
     private var sleepAssertion: NSObjectProtocol?
@@ -55,11 +64,19 @@ final class Workspace: ObservableObject {
     var configured: Bool { !preferences.speechEndpoint.isEmpty && preferences.vault != nil }
     var canStart: Bool { configured && !busy && draft == nil && !loadFailed }
     var hasDraft: Bool { draft != nil || loadFailed }
+    var enrolledPersonas: [String] { personas.filter { voiceprints[$0] != nil } }
+    var canMatchSpeakers: Bool {
+        guard preferences.matchSpeakers, voiceStorageProblem == nil, !voiceprints.isEmpty,
+              let draft, draft.ready, draft.savedNote == nil, draft.localSpeakerSuggestions == nil else { return false }
+        return draft.voiceSamples.keys.contains { draft.labels[$0] == nil }
+    }
+
     init() {
         if let path = UserDefaults.standard.string(forKey: Self.savedNoteKey) {
             savedNote = URL(fileURLWithPath: path, isDirectory: false)
         }
         refreshDevices()
+        if preferences.matchSpeakers { loadVoiceprints() }
         do {
             draft = try store.load()
             if let note = draft?.savedNote {
@@ -220,6 +237,7 @@ final class Workspace: ObservableObject {
                 try store.write(meeting)
                 draft = meeting
             }
+            if canMatchSpeakers { await suggestSpeakers(in: meeting) }
             reviewReady.send(meeting.id)
         } catch { problem = error.localizedDescription }
     }
@@ -234,6 +252,87 @@ final class Workspace: ObservableObject {
         guard !busy, var meeting = draft, meeting.ready, meeting.savedNote == nil else { return }
         meeting.assignPersona(label, to: speaker)
         update(meeting)
+    }
+
+    func loadVoiceprints() {
+        do {
+            if let stored = try Credentials.get(Credentials.voiceprints) {
+                let profiles = try JSONDecoder().decode([String: [Float]].self, from: Data(stored.utf8))
+                voiceprints = profiles.filter { SpeakerRecognition.validVoiceprint($0.value) }
+            } else {
+                voiceprints = [:]
+            }
+            voiceStorageProblem = nil
+        } catch {
+            voiceStorageProblem = "Couldn’t load the saved voice profiles from Keychain."
+        }
+    }
+
+    private func saveVoiceprints(_ profiles: [String: [Float]]) throws {
+        let data = try JSONEncoder().encode(profiles)
+        try Credentials.set(String(decoding: data, as: UTF8.self), for: Credentials.voiceprints)
+        voiceprints = profiles
+    }
+
+    func forgetVoice(_ name: String) throws {
+        guard !busy, recordingSince == nil, voiceStorageProblem == nil else { return }
+        var profiles = voiceprints
+        profiles.removeValue(forKey: name)
+        try saveVoiceprints(profiles)
+        if var meeting = draft, let suggestions = meeting.localSpeakerSuggestions {
+            meeting.localSpeakerSuggestions = suggestions.filter { $0.value != name }
+            update(meeting)
+        }
+    }
+
+    func suggestedPersona(for speakerID: String) -> String? {
+        guard preferences.matchSpeakers, let meeting = draft, meeting.labels[speakerID] == nil,
+              let name = meeting.localSpeakerSuggestions?[speakerID], voiceprints[name] != nil else { return nil }
+        return name
+    }
+
+    func enrollVoice(for speakerID: String) async {
+        guard !busy, preferences.matchSpeakers, let meeting = draft, meeting.ready, meeting.savedNote == nil,
+              let name = meeting.labels[speakerID], voiceprints[name] == nil,
+              let sample = meeting.voiceSamples[speakerID]?.first else { return }
+        if let voiceStorageProblem {
+            problem = voiceStorageProblem
+            return
+        }
+        stopPlayback()
+        activity = "Creating voice profile…"
+        problem = nil
+        defer { activity = nil }
+        do {
+            let voiceprint = try await recognition.enroll(from: store.wav(sample.track), phrase: sample.phrase)
+            var profiles = voiceprints
+            profiles[name] = voiceprint
+            try saveVoiceprints(profiles)
+            notices.send("Voice profile saved for \(name).")
+        } catch { problem = error.localizedDescription }
+    }
+
+    func suggestSpeakers() async {
+        guard !busy, canMatchSpeakers, let meeting = draft, meeting.ready, meeting.savedNote == nil else { return }
+        defer { activity = nil }
+        await suggestSpeakers(in: meeting)
+    }
+
+    private func suggestSpeakers(in draft: Draft) async {
+        activity = "Matching saved voices…"
+        problem = nil
+        do {
+            var meeting = draft
+            let clips = meeting.voiceSamples.filter { meeting.labels[$0.key] == nil }
+            let matches = try await recognition.identify(
+                in: store.wav(.meeting), clips: clips, voiceprints: voiceprints
+            )
+            meeting.applyVoiceMatches(matches)
+            try store.write(meeting)
+            self.draft = meeting
+        } catch {
+            problem = "Speaker matching couldn’t finish. \(error.localizedDescription)"
+        }
     }
 
     func addPersona(_ text: String) -> String? {
@@ -260,7 +359,7 @@ final class Workspace: ObservableObject {
         do {
             let player = try AVAudioPlayer(contentsOf: store.wav(segment.track))
             let start = max(0, Double(segment.phrase.offsetMilliseconds) / 1_000)
-            let clipMilliseconds = min(8_000, max(500, segment.phrase.durationMilliseconds))
+            let clipMilliseconds = min(AudioFile.maxVoiceClipMilliseconds, max(500, segment.phrase.durationMilliseconds))
             let length = Double(clipMilliseconds) / 1_000
             guard start < player.duration else { throw MeetingError.message("This clip lies outside the recording.") }
             player.currentTime = start

@@ -2,6 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 swift build
-swiftc -o .build/meeting-checks \
-    Sources/MeetingTranscriber/{Meeting,Audio,Azure}.swift Tests/MeetingChecks.swift
+bin="$(swift build --show-bin-path)"
+# Reuse the SwiftPM-built dependency objects without linking the app's menu-bar entry point.
+objects=()
+while IFS= read -r object; do
+    [[ "$object" == */MeetingTranscriber.build/* ]] || objects+=("$object")
+done < "$bin/MeetingTranscriber.product/Objects.LinkFileList"
+wrappers=".build/checkouts/FluidAudio/Sources"
+swiftc -I "$bin/Modules" -I "$wrappers/FastClusterWrapper/include" -I "$wrappers/MachTaskSelfWrapper/include" \
+    -lc++ -o .build/meeting-checks "${objects[@]}" \
+    Sources/MeetingTranscriber/{Meeting,Audio,Azure,SpeakerRecognition}.swift Tests/MeetingChecks.swift
 .build/meeting-checks

@@ -6,6 +6,7 @@ struct SetupView: View {
     let dismiss: () -> Void
     @State private var settings = Preferences()
     @State private var speechKey = ""
+    @State private var voiceToForget: String?
     @State private var error: String?
 
     var body: some View {
@@ -39,6 +40,7 @@ struct SetupView: View {
                 Text("For microphone-only recording, leave Meeting Feed set to None. Use speakers on the work Mac so the microphone can hear the other participants.")
                     .foregroundStyle(.secondary)
             }
+            speakerSetup
             Section("Obsidian") {
                 LabeledContent("Meeting notes folder") {
                     if let vault = settings.vault {
@@ -74,6 +76,35 @@ struct SetupView: View {
         .onAppear {
             settings = workspace.preferences
             workspace.refreshDevices()
+            workspace.loadVoiceprints()
+        }
+        .confirmationDialog("Forget saved voice?", isPresented: Binding(
+            get: { voiceToForget != nil },
+            set: { if !$0 { voiceToForget = nil } }
+        ), titleVisibility: .visible, presenting: voiceToForget) { name in
+            Button("Forget Voice", role: .destructive) {
+                do { try workspace.forgetVoice(name) }
+                catch { self.error = error.localizedDescription }
+            }
+        } message: { name in
+            Text("Remove the saved voice for \(name) from Keychain? Your persona and existing transcript labels will stay.")
+        }
+    }
+
+    private var speakerSetup: some View {
+        Section("Optional: Speaker matching") {
+            Toggle("Suggest familiar speakers", isOn: $settings.matchSpeakers)
+            if let problem = workspace.voiceStorageProblem {
+                Text(verbatim: problem).foregroundStyle(.secondary)
+            }
+            ForEach(workspace.enrolledPersonas, id: \.self) { name in
+                LabeledContent {
+                    Button("Forget Voice…") { voiceToForget = name }
+                        .accessibilityLabel("Forget saved voice for \(name)")
+                } label: {
+                    Text(verbatim: name)
+                }
+            }
         }
     }
 
@@ -116,6 +147,7 @@ struct ReviewView: View {
     @State private var addingPersona = false
     @State private var addingSpeaker: String?
     @State private var newPersona = ""
+    @State private var enrollment: Segment?
 
     var body: some View {
         Group {
@@ -178,9 +210,20 @@ struct ReviewView: View {
         } message: {
             Text("Examples: Priya, Manager, or Project lead.")
         }
+        .confirmationDialog("Remember this voice?", isPresented: Binding(
+            get: { enrollment != nil },
+            set: { if !$0 { enrollment = nil } }
+        ), titleVisibility: .visible, presenting: enrollment) { segment in
+            Button("Create Voice Profile") {
+                Task { await workspace.enrollVoice(for: segment.speakerID) }
+            }
+        } message: { segment in
+            Text("Create a voice profile for \(meeting.speakerName(segment)) on this Mac using the clip at \(segment.timestamp)? Listen first and make sure only this person is speaking.")
+        }
     }
 
     private func speakers(_ meeting: Draft) -> some View {
+        let samples = workspace.preferences.matchSpeakers ? meeting.voiceSamples : [:]
         return VStack(alignment: .leading, spacing: 9) {
             Text("Identify speakers").font(.title2.weight(.semibold))
             if meeting.speakers.isEmpty {
@@ -190,8 +233,12 @@ struct ReviewView: View {
             } else {
                 Text("Play a clip, then choose a persona. Leave anyone you don’t recognize unlabeled.")
                     .foregroundStyle(.secondary)
+                if workspace.canMatchSpeakers {
+                    Button("Find Speaker Suggestions") { Task { await workspace.suggestSpeakers() } }
+                }
                 ForEach(meeting.speakers) { segment in
-                    let preview = segment
+                    let sample = samples[segment.speakerID]?.first
+                    let preview = sample ?? segment
                     Divider().padding(.top, 3)
                     VStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 10) {
@@ -225,6 +272,28 @@ struct ReviewView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(3)
                             .textSelection(.enabled)
+                        if let suggestion = workspace.suggestedPersona(for: segment.speakerID) {
+                            HStack {
+                                Label("Suggested: \(suggestion)", systemImage: "waveform")
+                                    .foregroundStyle(.secondary)
+                                Button("Use Persona") { workspace.label(segment.speakerID, as: suggestion) }
+                                    .accessibilityLabel("Use suggested persona \(suggestion)")
+                            }
+                            .font(.callout)
+                        }
+                        if workspace.preferences.matchSpeakers, let name = meeting.labels[segment.speakerID],
+                                  segment.phrase.speaker != nil {
+                            if workspace.enrolledPersonas.contains(name) {
+                                Label("Voice profile saved", systemImage: "checkmark.circle")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            } else if let sample {
+                                Button("Remember Voice…") { enrollment = sample }
+                                    .accessibilityLabel("Remember voice for \(name)")
+                            } else {
+                                Text("A clip with at least three seconds of speech is needed to remember this voice.")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }

@@ -49,6 +49,7 @@ struct Draft: Codable {
     var delays: [Track: Int] = [:]
     var results: [Track: [Phrase]] = [:]
     var labels: [String: String] = [:]
+    var localSpeakerSuggestions: [String: String]?
     var title = ""
     var summary = ""
     var actions = ""
@@ -58,6 +59,7 @@ struct Draft: Codable {
 
     mutating func assignPersona(_ label: String, to speaker: String) {
         labels[speaker] = label.isEmpty ? nil : label
+        localSpeakerSuggestions?.removeValue(forKey: speaker)
     }
 
     var segments: [Segment] {

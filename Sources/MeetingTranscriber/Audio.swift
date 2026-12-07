@@ -147,7 +147,39 @@ final class AudioRecorder {
 
 enum AudioFile {
     static let maxSeconds = 7_190.0
+    static let minVoiceClipMilliseconds = 3_000
+    static let maxVoiceClipMilliseconds = 8_000
     static let speechSampleRate = 16_000.0
+
+    static func readVoiceSamples(from input: AVAudioFile, phrase: Phrase) throws -> [Float]? {
+        let format = input.processingFormat
+        guard format.sampleRate == speechSampleRate, format.channelCount == 1, format.commonFormat == .pcmFormatFloat32 else {
+            throw MeetingError.message("Speaker matching needs the mono audio prepared for transcription.")
+        }
+        let framesPerMillisecond = format.sampleRate / 1_000
+        let start = Double(max(0, phrase.offsetMilliseconds)) * framesPerMillisecond
+        guard start < Double(input.length) else { return nil }
+        let first = AVAudioFramePosition(start)
+        let duration = min(maxVoiceClipMilliseconds, phrase.durationMilliseconds)
+        guard duration >= minVoiceClipMilliseconds else { return nil }
+        let count = min(input.length - first, AVAudioFramePosition(Double(duration) * framesPerMillisecond))
+        guard Double(count) >= Double(minVoiceClipMilliseconds) * framesPerMillisecond else { return nil }
+        input.framePosition = first
+        var samples: [Float] = []
+        samples.reserveCapacity(Int(count))
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_192) else {
+            throw MeetingError.message("Couldn’t prepare the voice clip.")
+        }
+        while samples.count < count {
+            let remaining = AVAudioFrameCount(count - AVAudioFramePosition(samples.count))
+            try input.read(into: buffer, frameCount: min(remaining, buffer.frameCapacity))
+            guard buffer.frameLength > 0, let data = buffer.floatChannelData?[0] else {
+                throw MeetingError.message("The recording ended before the voice clip was complete.")
+            }
+            samples.append(contentsOf: UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
+        }
+        return samples
+    }
 
     static func makeUpload(from inputURL: URL, to outputURL: URL) throws {
         let reader = try AVAudioFile(forReading: inputURL)

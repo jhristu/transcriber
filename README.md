@@ -4,7 +4,7 @@ A macOS menu bar app that transcribes meetings with Microsoft MAI-Transcribe 2.5
 
 ## Build and open
 
-Requires macOS 14 or newer and Swift 6.2 or newer.
+Requires macOS 14 or newer and Swift 6.2 or newer. Swift Package Manager fetches [FluidAudio](https://github.com/FluidInference/FluidAudio) at build time.
 
 ```bash
 bash build-app.sh
@@ -29,6 +29,14 @@ Choose **Start Recording**, then **Stop and Transcribe**. Audio is sent to Azure
 
 Azure Fast Transcription accepts recordings under two hours; live capture stops just before that limit. The app keeps one local draft at a time. If an upload fails, use **Transcribe Saved Audio** to retry. If note cleanup fails, the app keeps the saved Markdown and offers **Retry Cleanup**. **Delete Draft…** removes temporary audio and review data after confirmation.
 
+### Recognize speakers across meetings
+
+1. In **Setup → Speaker matching**, enable **Suggest familiar speakers** and save.
+2. In **Review Meeting**, listen to a clip and assign a persona. If the clip contains only that person, choose **Remember Voice…** before saving the note. On first use, FluidAudio downloads the CAM++ model. The app creates the voice profile on your Mac and stores it in the macOS Keychain.
+3. In later recordings, the app checks up to three clips per speaker against saved profiles locally. Choose **Use Persona** to apply a suggestion. If matching fails, the Azure transcript is still available and **Find Speaker Suggestions** lets you retry.
+
+Existing personas can be enrolled the next time you label them. Profiles from the earlier pyannoteAI integration need to be enrolled again. Use **Forget Voice…** in Setup to remove a local profile. Speaker matching has no API key or usage fee; Azure transcription is separate.
+
 ## Local checks
 
 ```bash
@@ -36,3 +44,5 @@ bash check.sh
 ```
 
 The checks cover track alignment, draft recovery, Markdown export, stereo-to-mono conversion, and the Azure client with a mocked HTTP response. Live verification needs an Azure resource.
+
+Run `TRANSCRIBER_TEST_LOCAL_MODEL=1 bash check.sh` to exercise local enrollment and matching with macOS synthetic voices. This downloads the model if needed and does not send audio anywhere.

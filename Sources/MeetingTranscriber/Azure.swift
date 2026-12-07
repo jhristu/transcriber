@@ -18,6 +18,7 @@ struct SpeechPhraseList: Codable {
 
 enum Credentials {
     static let speech = "azure-speech"
+    static let voiceprints = "fluidaudio-campplus-v2-voiceprints"
 
     private static func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
