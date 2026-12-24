@@ -667,6 +667,11 @@ final class Workspace: ObservableObject {
             let note: URL
             if let existingNote = meeting.savedNote {
                 note = existingNote
+            } else if let revision = meeting.revision {
+                try revision.save(meeting)
+                note = revision.url
+                meeting.savedNote = note
+                draft = meeting
             } else {
                 guard let folder = preferences.vault else {
                     throw MeetingError.message("Choose an Obsidian folder in Setup, then try saving again.")
@@ -679,11 +684,22 @@ final class Workspace: ObservableObject {
             try store.write(meeting)
             try store.discard()
             draft = nil
-            notices.send("Note saved. Temporary audio deleted.")
+            notices.send(meeting.revision == nil ? "Note saved. Temporary audio deleted." : "Meeting note updated.")
         } catch {
             problem = meeting.savedNote == nil ? error.localizedDescription :
                 "The note was saved, but cleanup failed. Retry cleanup: \(error.localizedDescription)"
         }
+    }
+
+    func reviewNote(at url: URL) throws {
+        guard !hasDraft, !busy, recordingSince == nil else {
+            throw MeetingError.message("Finish the current meeting before reviewing another note.")
+        }
+        let revision = NoteRevision(url: url, source: try String(contentsOf: url, encoding: .utf8))
+        let meeting = try revision.draft()
+        try store.write(meeting)
+        problem = nil
+        draft = meeting
     }
 
     func discard() {

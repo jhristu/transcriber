@@ -367,11 +367,16 @@ struct ReviewView: View {
             VStack(alignment: .leading, spacing: 26) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Review meeting").font(.largeTitle.weight(.semibold))
-                    Text(meeting.started.formatted(date: .long, time: .shortened))
-                        .foregroundStyle(.secondary)
-                    TextField("Meeting title", text: field(\.title), prompt: Text("Optional meeting title"))
-                        .accessibilityLabel("Meeting title")
-                        .padding(.top, 8)
+                    if let revision = meeting.revision {
+                        Text(verbatim: meeting.title).font(.headline)
+                        Text(verbatim: revision.url.lastPathComponent).foregroundStyle(.secondary)
+                    } else {
+                        Text(meeting.started.formatted(date: .long, time: .shortened))
+                            .foregroundStyle(.secondary)
+                        TextField("Meeting title", text: field(\.title), prompt: Text("Optional meeting title"))
+                            .accessibilityLabel("Meeting title")
+                            .padding(.top, 8)
+                    }
                 }
                 speakers(meeting)
                 notebook
@@ -427,7 +432,7 @@ struct ReviewView: View {
                         "There are no remote speakers to label. Your microphone track is labeled Me.")
                     .foregroundStyle(.secondary)
             } else {
-                Text("Play a clip, then choose a persona. Leave anyone you don’t recognize unlabeled.")
+                Text(meeting.revision == nil ? "Play a clip, then choose a persona. Leave anyone you don’t recognize unlabeled." : "Choose a persona for each transcript excerpt. Changes apply to every occurrence of that speaker label.")
                     .foregroundStyle(.secondary)
                 if workspace.canMatchSpeakers {
                     Button("Find Speaker Suggestions") { Task { await workspace.suggestSpeakers() } }
@@ -440,12 +445,14 @@ struct ReviewView: View {
                         HStack(spacing: 10) {
                             let playing = workspace.playing == preview.id
                             let label = segment.phrase.speaker.map { "Speaker \($0)" } ?? "Unassigned"
-                            Button {
-                                workspace.play(preview)
-                            } label: {
-                                Image(systemName: playing ? "stop.fill" : "play.fill").frame(width: 18)
+                            if meeting.revision == nil {
+                                Button {
+                                    workspace.play(preview)
+                                } label: {
+                                    Image(systemName: playing ? "stop.fill" : "play.fill").frame(width: 18)
+                                }
+                                .accessibilityLabel(playing ? "Stop clip" : "Play clip for \(label)")
                             }
-                            .accessibilityLabel(playing ? "Stop clip" : "Play clip for \(label)")
                             Text(label).fontWeight(.medium)
                             Text(preview.timestamp).monospacedDigit().foregroundStyle(.secondary)
                             Spacer(minLength: 4)
@@ -454,6 +461,9 @@ struct ReviewView: View {
                                 set: { workspace.label(segment.speakerID, as: $0) }
                             )) {
                                 Text("Unlabeled").tag("")
+                                if let name = meeting.labels[segment.speakerID], !workspace.personas.contains(name) {
+                                    Text(verbatim: name).tag(name)
+                                }
                                 ForEach(workspace.personas, id: \.self) { Text(verbatim: $0).tag($0) }
                             }
                             .labelsHidden()
@@ -480,7 +490,7 @@ struct ReviewView: View {
                         if meeting.autoFilledSpeakerIDs?.contains(segment.speakerID) == true {
                             Label("Auto-filled from a voice match", systemImage: "waveform")
                                 .font(.callout).foregroundStyle(.secondary)
-                        } else if workspace.preferences.matchSpeakers, let name = meeting.labels[segment.speakerID],
+                        } else if meeting.revision == nil, workspace.preferences.matchSpeakers, let name = meeting.labels[segment.speakerID],
                                   segment.phrase.speaker != nil {
                             if workspace.enrolledPersonas.contains(name) {
                                 Label("Voice profile saved", systemImage: "checkmark.circle")
@@ -549,7 +559,7 @@ struct ReviewView: View {
             HStack(spacing: 10) {
                 Button("Delete Draft…", role: .destructive, action: deleteDraft)
                 Spacer(minLength: 16)
-                Button(meeting.savedNote == nil ? "Save to Obsidian" : "Retry Cleanup") {
+                Button(meeting.savedNote != nil ? "Retry Cleanup" : meeting.revision == nil ? "Save to Obsidian" : "Save Changes") {
                     workspace.saveNote()
                     if workspace.draft == nil { dismiss() }
                 }

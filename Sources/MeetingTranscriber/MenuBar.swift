@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 @MainActor
@@ -102,6 +103,8 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         }
 
         menu.addItem(.separator())
+        addItem("Review Existing Note…", #selector(reviewExistingNote),
+                enabled: !workspace.hasDraft && !workspace.busy && workspace.recordingSince == nil)
         addItem("Open Last Note", #selector(openLastNote),
                 enabled: workspace.savedNote != nil || workspace.preferences.vault != nil)
         if workspace.savedNote != nil {
@@ -209,6 +212,20 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     }
 
     @objc private func showReview() { presentReview(automatically: false) }
+
+    @objc private func reviewExistingNote() {
+        let panel = NSOpenPanel()
+        panel.title = "Review Existing Meeting Note"
+        panel.prompt = "Review"
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        panel.directoryURL = workspace.preferences.vault
+        NSApp.activate()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try workspace.reviewNote(at: url)
+            showReview()
+        } catch { showNotice(error.localizedDescription, isError: true) }
+    }
 
     private func presentReview(automatically: Bool) {
         guard workspace.draft?.ready == true else { return }
