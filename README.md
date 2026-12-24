@@ -1,6 +1,6 @@
 # Meeting Transcriber
 
-A macOS menu bar app that transcribes meetings with Microsoft MAI-Transcribe 2.5 through Azure Speech and saves speaker-labeled Markdown to Obsidian.
+A macOS menu bar app that transcribes meetings with Microsoft MAI-Transcribe 2.5 through Azure Speech and saves speaker-labeled Markdown to a notes folder.
 
 ## Build and open
 
@@ -16,7 +16,7 @@ Open the **waveform** menu in the menu bar and choose **Set Up Transcription…*
 ## Setup
 
 1. Create a [Speech-capable Microsoft Foundry resource](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe#prerequisites) in a region that supports **MAI-Transcribe-2.5**. Enter the resource URL (`https://<resource>.cognitiveservices.azure.com`) and key in the app. Keys are stored in the macOS Keychain.
-2. Choose the folder in your Obsidian vault where meeting notes should go.
+2. Choose the folder where meeting notes should go under **Setup → Meeting notes**. Any folder of Markdown files works, such as one inside an Obsidian vault.
 3. For microphone-only recording, leave **Meeting Feed** set to **None** and use **System Default** or choose a specific **Microphone**. Play the call through speakers so the mic can hear everyone. To capture a separate Zoom feed, choose the USB audio interface under **Meeting Feed**. Grant microphone permission when macOS asks. You can also use **Import Audio…** to try transcription with a WAV or MP3.
 4. For automatic summaries and action items, choose **Continue with ChatGPT** in Setup and grant plan usage in the browser. Review offers **Generate with ChatGPT**, which sends the labeled transcript text using your eligible ChatGPT plan, including Plus. No OpenAI API key is needed. You can change models, sign out, or manage plan usage from Setup. You can also write your own notes in Review.
 
@@ -26,7 +26,7 @@ For the two-Mac setup, run Zoom on the work Mac. Cable its 3.5 mm headphone outp
 
 ## Record, review, save
 
-Choose **Start Recording**, then **Stop and Transcribe**. Audio is sent to Azure Speech. In microphone-only mode, Azure assigns anonymous speaker IDs to everyone on the recording. With two inputs, your mic is transcribed separately and labeled **Me**. **Review Meeting** opens automatically when the transcript is ready. Play samples and assign reusable personas, then choose **Save to Obsidian** to write a timestamped Markdown file and delete the app’s temporary audio, or **Delete Draft…** to discard the local draft without saving. Imported source files are left untouched.
+Choose **Start Recording**, then **Stop and Transcribe**. Audio is sent to Azure Speech. In microphone-only mode, Azure assigns anonymous speaker IDs to everyone on the recording. With two inputs, your mic is transcribed separately and labeled **Me**. **Review Meeting** opens automatically when the transcript is ready. Play samples and assign reusable personas, then choose **Save Note** to write a timestamped Markdown file and delete the app’s temporary audio, or **Delete Draft…** to discard the local draft without saving. Imported source files are left untouched.
 
 Azure Fast Transcription accepts recordings under two hours; live capture stops just before that limit. The app keeps one local draft at a time. If an upload fails, use **Transcribe Saved Audio** to retry. If note cleanup fails, the app keeps the saved Markdown and offers **Retry Cleanup**. **Delete Draft…** removes temporary audio and review data after confirmation.
 
@@ -35,7 +35,7 @@ Azure Fast Transcription accepts recordings under two hours; live capture stops 
 1. In **Setup → Optional: Live captions**, enable **Show captions while recording**. Enter the [region](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe-2-streaming#availability-and-regions) that matches the key under **Azure Speech**, then click **Save Setup**. The app uses [MAI-Transcribe-2-Streaming through the Azure Speech SDK](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe-2-streaming-speech-sdk?pivots=programming-language-swift), currently in public preview. The SDK selects the model by name; no separate deployment or key is needed.
 2. **Start Recording** opens the captions window. If you close it, choose **Show Live Captions…** in the menu bar. With two inputs, the meeting feed and your microphone are captioned separately. Italic text is provisional and may change.
 
-Live captions stream audio to Azure during recording. Recording continues if captions stop or disconnect. **Stop and Transcribe** still produces the final speaker-labeled transcript for review and export to Obsidian.
+Live captions stream audio to Azure during recording. Recording continues if captions stop or disconnect. **Stop and Transcribe** still produces the final speaker-labeled transcript for review and export to your notes folder.
 
 ### Recognize speakers across meetings
 

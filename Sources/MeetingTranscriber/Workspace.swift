@@ -279,7 +279,7 @@ final class Workspace: ObservableObject {
 
     func savePreferences(_ settings: Preferences, speechKey: String) throws {
         _ = try AzureClient.azureURL(settings.speechEndpoint, domain: "cognitiveservices.azure.com")
-        guard settings.vault != nil else { throw MeetingError.message("Choose an Obsidian folder.") }
+        guard settings.vault != nil else { throw MeetingError.message("Choose a notes folder.") }
         if settings.enableLiveCaptions && settings.liveRegion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw MeetingError.message("Enter your Azure Speech resource region for live captions.")
         }
@@ -674,7 +674,7 @@ final class Workspace: ObservableObject {
                 draft = meeting
             } else {
                 guard let folder = preferences.vault else {
-                    throw MeetingError.message("Choose an Obsidian folder in Setup, then try saving again.")
+                    throw MeetingError.message("Choose a notes folder in Setup, then try saving again.")
                 }
                 note = try store.save(meeting, to: folder)
                 meeting.savedNote = note

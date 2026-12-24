@@ -52,8 +52,8 @@ struct SetupView: View {
                     .foregroundStyle(.secondary)
             }
             speakerSetup
-            Section("Obsidian") {
-                LabeledContent("Meeting notes folder") {
+            Section("Meeting notes") {
+                LabeledContent("Notes folder") {
                     if let vault = settings.vault {
                         Text(vault.path(percentEncoded: false))
                             .lineLimit(1)
@@ -559,7 +559,7 @@ struct ReviewView: View {
             HStack(spacing: 10) {
                 Button("Delete Draft…", role: .destructive, action: deleteDraft)
                 Spacer(minLength: 16)
-                Button(meeting.savedNote != nil ? "Retry Cleanup" : meeting.revision == nil ? "Save to Obsidian" : "Save Changes") {
+                Button(meeting.savedNote != nil ? "Retry Cleanup" : meeting.revision == nil ? "Save Note" : "Save Changes") {
                     workspace.saveNote()
                     if workspace.draft == nil { dismiss() }
                 }

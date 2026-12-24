@@ -214,7 +214,7 @@ struct DraftStore {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory),
               isDirectory.boolValue else {
-            throw MeetingError.message("Choose an existing Obsidian folder in Setup.")
+            throw MeetingError.message("Choose an existing notes folder in Setup.")
         }
         let allowed = CharacterSet.alphanumerics.union(.whitespaces).union(CharacterSet(charactersIn: "-_"))
         let stem = draft.displayTitle.components(separatedBy: allowed.inverted).joined(separator: " ")

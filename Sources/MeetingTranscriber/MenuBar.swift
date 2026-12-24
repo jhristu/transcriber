@@ -351,7 +351,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "Delete this local draft?"
-        alert.informativeText = "This deletes its temporary audio and review data. Any Obsidian note already saved stays in your vault."
+        alert.informativeText = "This deletes its temporary audio and review data. Any note already saved stays in your notes folder."
         alert.addButton(withTitle: "Keep Draft")
         alert.addButton(withTitle: "Delete Draft")
         alert.buttons.last?.hasDestructiveAction = true

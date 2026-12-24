@@ -17,5 +17,5 @@ Zoom runs on a separate work Mac. A USB audio interface presents the work Mac's 
 ## Capabilities and Constraints
 
 - Manual start and stop. Review speaker excerpts and clips against a reusable persona list.
-- Write timestamped Markdown to a selected Obsidian vault. Include a summary and action items when generated or entered during review.
+- Write timestamped Markdown to a chosen notes folder. Include a summary and action items when generated or entered during review.
 - Keep recoverable local drafts until saved or deliberately discarded. Delete the temporary recording after a successful note save.
