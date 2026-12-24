@@ -67,6 +67,7 @@ struct Draft: Codable {
     var summary = ""
     var actions = ""
     var savedNote: URL?
+    var revision: NoteRevision?
 
     var ready: Bool { !tracks.isEmpty && tracks.allSatisfy { results[$0] != nil } }
 
@@ -82,7 +83,10 @@ struct Draft: Codable {
                 Segment(id: "\(track.rawValue)-\(index)", track: track, phrase: phrase,
                         time: phrase.offsetMilliseconds + (delays[track] ?? 0))
             }
-        }.sorted { ($0.time, $0.id) < ($1.time, $1.id) }
+        }.sorted {
+            if revision != nil { return $0.time < $1.time }
+            return ($0.time, $0.id) < ($1.time, $1.id)
+        }
     }
 
     var speakers: [Segment] {
@@ -152,7 +156,7 @@ struct Draft: Codable {
         """
     }
 
-    private static func escape(_ text: String) -> String {
+    static func escape(_ text: String) -> String {
         var result = ""
         for character in text {
             if "\\`*_{}[]<>#+!|~&".contains(character) { result.append("\\") }

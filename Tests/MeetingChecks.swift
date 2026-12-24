@@ -8,6 +8,7 @@ struct MeetingChecks {
     static func main() async throws {
         mergeTracks()
         try recoverAndSaveDraft()
+        try reviseExportedNote()
         do {
             try convertStereoToAzureFormat()
         } catch {
@@ -34,6 +35,36 @@ struct MeetingChecks {
             try await testFluidAudioModel()
             print("Passed: FluidAudio recognized a voice from a separate recording and left another voice unidentified")
         }
+    }
+
+    static func reviseExportedNote() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).md")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var exported = Draft(id: UUID(), started: Date(), tracks: [.meeting])
+        exported.results[.meeting] = [Phrase(text: #"Discuss [v2]: C:\notes"#, offsetMilliseconds: 3_601_000,
+                                             durationMilliseconds: 2000, speaker: 7)]
+        exported.labels["speaker-7"] = "Design: A_B"
+        exported.actions = "Send notes"
+        let source = exported.markdown.replacingOccurrences(of: "- [ ] Send notes", with: "- [x] Send notes")
+            + "\n## Personal notes\n\nKeep *this* formatting.\n"
+        try Data(source.utf8).write(to: url)
+        let revision = NoteRevision(url: url, source: source)
+        var edited = try revision.draft()
+        precondition(edited.transcript(markdown: false) == exported.transcript(markdown: false))
+        try revision.save(edited)
+        let unchanged = try String(contentsOf: url, encoding: .utf8)
+        precondition(unchanged == source)
+        edited.assignPersona("Alice", to: edited.speakers[0].speakerID)
+        edited.summary = "Discussed [v2]."
+        try revision.save(edited)
+        let updated = try String(contentsOf: url, encoding: .utf8)
+        precondition(updated == source.replacingOccurrences(of: #"Design: A\_B"#, with: "Alice")
+            .replacingOccurrences(of: "_No summary added._", with: #"Discussed \[v2\]."#))
+        try Data((updated + "External edit").utf8).write(to: url)
+        do {
+            try revision.save(edited)
+            preconditionFailure("An edit outside the review must be preserved")
+        } catch MeetingError.message { }
     }
 
     static func checkLiveCaptions() throws {
