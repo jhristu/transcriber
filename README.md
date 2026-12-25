@@ -26,8 +26,6 @@ Open **Setup** from the menu.
 
 If names or acronyms get misheard, turn on **Use phrase list**, add one term per line, and save. Azure treats the list as recognition hints for future uploads.
 
-To record a call from another Mac, run Zoom on the work Mac, send its headphone output into the interface's line input, and connect the interface to your Mac by USB. The work Mac needs no software.
-
 ## Record and review
 
 Choose **Start Recording**, then **Stop and Transcribe**. **Review Meeting** opens with a row per speaker: play a clip, assign a persona, and write or generate the notes. **Save Note** writes the Markdown file and deletes the temporary audio. **Delete Draft…** discards the draft without saving.
